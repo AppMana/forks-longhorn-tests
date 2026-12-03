@@ -19,6 +19,7 @@ modprobe uio
 modprobe uio_pci_generic
 modprobe vfio_pci
 modprobe nvme-tcp
+modprobe ublk_drv || echo "ublk_drv is not available on $(uname -r), skipping"
 modprobe dm_crypt
 touch /etc/modules-load.d/modules.conf
 cat > /etc/modules-load.d/modules.conf <<EOF
@@ -26,6 +27,7 @@ uio
 uio_pci_generic
 vfio_pci
 nvme-tcp
+ublk_drv
 dm_crypt
 EOF
 
@@ -38,7 +40,18 @@ if [[ "${extra_block_device}" != true ]] && [[ -b "/dev/xvdh" ]]; then
   sudo mount /dev/xvdh /var/lib/longhorn
 fi
 
-until (curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="agent --token ${k3s_cluster_secret} --selinux=${enable_selinux}" K3S_URL="${k3s_server_url}" INSTALL_K3S_VERSION="${k3s_version}" sh -); do
+mkdir -p /etc/rancher/k3s
+
+cat <<EOF >> /etc/rancher/k3s/config.yaml
+server: ${k3s_server_url}
+token: ${k3s_cluster_secret}
+selinux: ${enable_selinux}
+kubelet-arg:
+  - cpu-manager-policy=none
+  - reserved-cpus=0
+EOF
+
+until (curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="agent" INSTALL_K3S_VERSION="${k3s_version}" sh -); do
   echo 'k3s agent did not install correctly'
   sleep 2
 done

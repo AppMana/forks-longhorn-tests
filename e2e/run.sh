@@ -30,7 +30,7 @@ for ((i=0; i<count; i++)); do
   tests+=("./tests")
 done
 
-listener_args=()
+listener_args=(--listener test_lister.TestLister)
 if [[ -n "${LONGHORN_TEST_TOPOLOGY:-}" ]]; then
   listener_args+=(
     --listener

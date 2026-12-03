@@ -1,6 +1,7 @@
 *** Settings ***
 Documentation    Node Keywords
 
+Library    String
 Library    ../libs/keywords/common_keywords.py
 Library    ../libs/keywords/node_keywords.py
 Library    ../libs/keywords/volume_keywords.py
@@ -40,6 +41,16 @@ Set node ${node_id} with
     ${node_name} =    get_node_by_index    ${node_id}
     set_node   ${node_name}    &{config}
 
+Get node ${node_id} zone
+    ${node_name} =    get_node_by_index    ${node_id}
+    ${zone} =    get_node_label_value    ${node_name}    topology.kubernetes.io/zone
+    RETURN    ${zone}
+
+Get node ${node_id} region
+    ${node_name} =    get_node_by_index    ${node_id}
+    ${region} =    get_node_label_value    ${node_name}    topology.kubernetes.io/region
+    RETURN    ${region}
+
 Set node ${node_id} tags
     [Arguments]    @{tags}
     ${node_name} =    get_node_by_index    ${node_id}
@@ -50,9 +61,23 @@ Set node ${node_id} disks tags
     ${node_name} =    get_node_by_index    ${node_id}
     set_node_disks_tags   ${node_name}    @{tags}
 
+Set disk ${disk_name} tags on node ${node_id}
+    [Arguments]    @{tags}
+    ${node_name} =    get_node_by_index    ${node_id}
+    set_disk_tags   ${node_name}    ${disk_name}    @{tags}
+
+Get default disk name on node ${node_id}
+    ${node_name} =    get_node_by_index    ${node_id}
+    ${disk_name} =    get_default_disk_name    ${node_name}    ${DATA_ENGINE}
+    RETURN    ${disk_name}
+
 Label node ${node_id} with ${label}
     ${node_name} =    get_node_by_index    ${node_id}
     label_node   ${node_name}    ${label}
+
+Taint node ${node_id} with ${taint}
+    ${node_name} =    get_node_by_index    ${node_id}
+    taint_node   ${node_name}    ${taint}
 
 Disable node ${node_id} scheduling
     ${node_name} =    get_node_by_index    ${node_id}
@@ -120,7 +145,7 @@ Check node ${node_id} disk ${disk_name} is not in pressure
 
 Create ${disk_size} Gi ${disk_type} type disk ${disk_name} on node ${node_id}
     ${node_name} =    get_node_by_index    ${node_id}
-    create_volume   ${disk_name}    size=${disk_size}Gi    numberOfReplicas=1    dataEngine=${DATA_ENGINE}
+    create_volume   ${disk_name}    size=${disk_size}Gi    numberOfReplicas=1    dataEngine=v1
     attach_volume    ${disk_name}    ${node_name}
     wait_for_volume_healthy    ${disk_name}
     IF    "${disk_type}" == "filesystem"
@@ -200,3 +225,48 @@ Remove dir ${dir_path} on node ${node_id}
 Wait for Longhorn node ${node_id} down
     ${node_name} =    get_node_by_index    ${node_id}
     wait_for_longhorn_node_down    ${node_name}
+
+Skip test if disk path ${disk_path} is not a PCI BDF
+    ${is_bdf} =    is_bdf_disk_path    ${disk_path}
+    IF    not ${is_bdf}
+        Skip    Test requires a block disk provisioned by PCI BDF, got ${disk_path}
+    END
+
+Bind device ${disk_path} on node ${node_id} to userspace driver
+    ${node_name} =    get_node_by_index    ${node_id}
+    bind_disk_device_to_userspace_driver    ${node_name}    ${disk_path}
+
+Unbind device ${disk_path} on node ${node_id} from userspace driver
+    ${node_name} =    get_node_by_index    ${node_id}
+    unbind_disk_device_from_userspace_driver    ${node_name}    ${disk_path}
+
+Wait for device ${disk_path} on node ${node_id} released from userspace driver
+    ${node_name} =    get_node_by_index    ${node_id}
+    wait_for_disk_device_released    ${node_name}    ${disk_path}
+
+Wait for disk ${disk_name} on node ${node_id} schedulable
+    ${node_name} =    get_node_by_index    ${node_id}
+    wait_for_disk_schedulable    ${node_name}    ${disk_name}
+
+Get by-id device path for ${disk_path} on node ${node_id}
+    ${by_id_path} =    Run command on node    ${node_id}
+    ...    printf '%s' "$(for f in /dev/disk/by-id/*; do [ "$(readlink -f "$f")" = "$(readlink -f ${disk_path})" ] && echo "$f" && break; done)"
+    RETURN    ${by_id_path}
+
+Record disk ${disk_name} uuid on node ${node_id}
+    ${node_name} =    get_node_by_index    ${node_id}
+    ${recorded_disk_uuid} =    get_disk_uuid    ${node_name}    ${disk_name}
+    Set Test Variable    ${recorded_disk_uuid}
+
+Wait for disk ${disk_name} on node ${node_id} ${condition_type} condition to be ${status}
+    [Arguments]    ${reason}=${EMPTY}
+    ${node_name} =    get_node_by_index    ${node_id}
+    wait_for_disk_condition    ${node_name}    ${disk_name}    ${condition_type}    ${status}    ${reason}
+
+Check disk ${disk_name} on node ${node_id} still has the recorded uuid
+    ${node_name} =    get_node_by_index    ${node_id}
+    check_disk_uuid_unchanged    ${node_name}    ${disk_name}    ${recorded_disk_uuid}
+
+Check unmounted disk path ${disk_path} on node ${node_id} stays empty
+    ${node_name} =    get_node_by_index    ${node_id}
+    wait_for_disk_path_kept_empty    ${node_name}    ${disk_path}

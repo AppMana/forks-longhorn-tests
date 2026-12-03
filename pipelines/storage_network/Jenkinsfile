@@ -23,6 +23,9 @@ def USE_HDD = params.USE_HDD ? params.USE_HDD : false
 
 def NETWORK_STACK = params.NETWORK_STACK ? params.NETWORK_STACK : "ipv4"
 
+// extra CIDR range (a single IPv4 or IPv6 CIDR) allowed to access the test resources for debugging
+def DEBUG_CIDR = params.DEBUG_CIDR ? params.DEBUG_CIDR : ""
+
 node {
 
     withCredentials([
@@ -74,6 +77,7 @@ node {
                                        --env TF_VAR_aws_region=${AWS_REGION} \
                                        --env TF_VAR_os_distro_version=${DISTRO_VERSION} \
                                        --env TF_VAR_aws_access_key=${AWS_ACCESS_KEY} \
+                                       --env TF_VAR_debug_cidr="${DEBUG_CIDR}" \
                                        --env TF_VAR_lh_aws_instance_name_controlplane="${JOB_BASE_NAME}-ctrl" \
                                        --env TF_VAR_lh_aws_instance_name_worker="${JOB_BASE_NAME}-wrk" \
                                        --env TF_VAR_lh_aws_instance_type_controlplane=${CONTROLPLANE_INSTANCE_TYPE} \
@@ -137,7 +141,7 @@ node {
         } finally {
             stage ('releasing resources') {
                 if (sh (script: "docker container inspect ${JOB_BASE_NAME}-${BUILD_NUMBER} > /dev/null 2>&1", returnStatus: true) == 0) {
-                    sh "docker exec ${JOB_BASE_NAME}-${BUILD_NUMBER} pipelines/storage_network/scripts/cleanup.sh"
+                    sh (script: "docker exec ${JOB_BASE_NAME}-${BUILD_NUMBER} pipelines/storage_network/scripts/cleanup.sh", returnStatus: true)
                     sh "docker stop ${JOB_BASE_NAME}-${BUILD_NUMBER}"
                     sh "docker rm -v ${JOB_BASE_NAME}-${BUILD_NUMBER}"
                     sh "docker rmi ${imageName}"

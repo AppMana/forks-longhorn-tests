@@ -1,5 +1,4 @@
 import time
-import asyncio
 import os
 import json
 import yaml
@@ -47,7 +46,7 @@ def start_kubelet(node_name):
 
     ssh_exec(node_name, f"sudo systemctl start {service_name}")
 
-async def restart_kubelet(node_name, downtime_in_sec=10):
+def restart_kubelet(node_name):
     k8s_distro = os.environ.get("K8S_DISTRO", "k3s")
     node_type = "control-plane" if node_name in Node().list_node_names_by_role("control-plane") else "worker"
     if k8s_distro == "k3s":
@@ -55,18 +54,7 @@ async def restart_kubelet(node_name, downtime_in_sec=10):
     elif k8s_distro == "rke2":
         service_name = "rke2-agent" if node_type == "worker" else "rke2-server"
 
-    manifest = new_pod_manifest(
-        image=IMAGE_UBUNTU,
-        command=["/bin/bash"],
-        args=["-c", f"sleep 10 && systemctl stop {service_name} && sleep {downtime_in_sec} && systemctl start {service_name}"],
-        node_name=node_name
-    )
-    pod_name = manifest['metadata']['name']
-    create_pod(manifest, is_wait_for_pod_running=True)
-
-    await asyncio.sleep(downtime_in_sec)
-
-    delete_pod(pod_name)
+    ssh_exec(node_name, f"sudo systemctl restart {service_name}")
 
 def get_longhorn_node_condition_status(node_name, type):
     jsonpath = f"jsonpath={{.status.conditions[?(@.type=='{type}')].status}}"
@@ -79,7 +67,7 @@ def delete_node(node_name):
     exec_cmd = ["kubectl", "delete", "node", node_name]
     res = subprocess_exec_cmd(exec_cmd)
 
-def set_k8s_node_zone(node_name, zone_name=""):
+def set_node_zone(node_name, zone_name=""):
     if zone_name:
         logging(f"Setting node {node_name} zone to {zone_name}")
         exec_cmd = ["kubectl", "label", "node", node_name, f"topology.kubernetes.io/zone={zone_name}", "--overwrite"]
@@ -89,14 +77,26 @@ def set_k8s_node_zone(node_name, zone_name=""):
         exec_cmd = ["kubectl", "label", "node", node_name, f"topology.kubernetes.io/zone-", "--overwrite"]
         res = subprocess_exec_cmd(exec_cmd)
 
+def set_node_region(node_name, region_name=""):
+    if region_name:
+        logging(f"Setting node {node_name} region to {region_name}")
+        exec_cmd = ["kubectl", "label", "node", node_name, f"topology.kubernetes.io/region={region_name}", "--overwrite"]
+        res = subprocess_exec_cmd(exec_cmd)
+    else:
+        logging(f"Resetting node {node_name} region")
+        exec_cmd = ["kubectl", "label", "node", node_name, f"topology.kubernetes.io/region-", "--overwrite"]
+        res = subprocess_exec_cmd(exec_cmd)
+
+
 def drain_node(node_name):
     exec_cmd = ["kubectl", "drain", node_name, "--ignore-daemonsets", "--delete-emptydir-data"]
     res = subprocess_exec_cmd(exec_cmd)
 
-def force_drain_node(node_name):
-    retry_count, _ = get_retry_count_and_interval()
+def force_drain_node(node_name, timeout=None):
+    if timeout is None:
+        timeout, _ = get_retry_count_and_interval()
     exec_cmd = ["kubectl", "drain", node_name, "--force", "--ignore-daemonsets", "--delete-emptydir-data"]
-    res = subprocess_exec_cmd(exec_cmd, timeout=retry_count)
+    res = subprocess_exec_cmd(exec_cmd, timeout=float(timeout))
 
 def cordon_node(node_name):
     exec_cmd = ["kubectl", "cordon", node_name]
@@ -157,6 +157,17 @@ def wait_for_node_ready(node_name):
         time.sleep(retry_interval)
 
     assert False, f"Node {node_name} is not ready after waiting for {retry_count * retry_interval} seconds."
+
+def wait_for_node_down(node_name):
+    retry_count, retry_interval = get_retry_count_and_interval()
+    for i in range(retry_count):
+        if not is_node_ready(node_name):
+            logging(f"Node {node_name} is down.")
+            return
+        logging(f"Waiting for node {node_name} down ... ({i})")
+        time.sleep(retry_interval)
+
+    assert False, f"Node {node_name} is still ready after waiting for {retry_count * retry_interval} seconds."
 
 def check_node_cordoned(node_name):
     api = client.CoreV1Api()
@@ -304,7 +315,7 @@ def is_namespaced_pods_all_running(namespace):
     
     return True
 
-def verify_pod_log_after_time_contains(pod_name, expect_log, test_start_time, namespace):
+def verify_pod_log_after_time_contains(pod_name, expect_log, test_start_time, namespace, container=None):
     # Convert test_start_time to UTC and format it for kubectl --since-time use
     test_start_time = test_start_time.astimezone(timezone.utc)
     test_start_time = test_start_time.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -314,13 +325,16 @@ def verify_pod_log_after_time_contains(pod_name, expect_log, test_start_time, na
         "-n", namespace,
         f"--since-time={test_start_time}"
     ]
+
+    if container:
+        exec_cmd += ["-c", container]
 
     pod_log = subprocess_exec_cmd(exec_cmd)
     logging(f"logs in pod {pod_name} after {test_start_time}:\n {pod_log}")
 
     assert expect_log in pod_log, f"Expected log '{expect_log}' was not found in pod '{pod_name}' logs"
 
-def verify_pod_log_after_time_not_contains(pod_name, unexpected_log, test_start_time, namespace):
+def verify_pod_log_after_time_not_contains(pod_name, unexpected_log, test_start_time, namespace, container=None):
     # Convert test_start_time to UTC and format it for kubectl --since-time use
     test_start_time = test_start_time.astimezone(timezone.utc)
     test_start_time = test_start_time.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
@@ -330,6 +344,9 @@ def verify_pod_log_after_time_not_contains(pod_name, unexpected_log, test_start_
         "-n", namespace,
         f"--since-time={test_start_time}"
     ]
+
+    if container:
+        exec_cmd += ["-c", container]
 
     pod_log = subprocess_exec_cmd(exec_cmd)
     logging(f"logs in pod {pod_name} after {test_start_time}:\n {pod_log}")
@@ -340,7 +357,22 @@ def get_pods_by_label_selector(label_selector, namespace=constant.LONGHORN_NAMES
     pods = list_namespaced_pod(namespace=namespace, label_selector=label_selector)
     return [pod.metadata.name for pod in pods]
 
-def verify_pods_log_after_time_contains(label_selector, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE):
+def get_lease_holder(lease_name, namespace=constant.LONGHORN_NAMESPACE):
+    api = client.CoordinationV1Api()
+    lease = api.read_namespaced_lease(lease_name, namespace)
+    return lease.spec.holder_identity
+
+def wait_for_lease_holder_changed(lease_name, old_holder, namespace=constant.LONGHORN_NAMESPACE):
+    retry_count, retry_interval = get_retry_count_and_interval()
+    for i in range(retry_count):
+        holder = get_lease_holder(lease_name, namespace)
+        logging(f"Waiting for lease {lease_name} holder changed from {old_holder}, current holder is {holder} ... ({i})")
+        if holder and holder != old_holder:
+            return holder
+        time.sleep(retry_interval)
+    assert False, f"Lease {lease_name} holder did not change from {old_holder}"
+
+def verify_pods_log_after_time_contains(label_selector, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE, container=None):
     pods = get_pods_by_label_selector(label_selector, namespace)
     if not pods:
         raise AssertionError(
@@ -349,7 +381,7 @@ def verify_pods_log_after_time_contains(label_selector, expect_log, test_start_t
     failures = []
     for pod in pods:
         try:
-            verify_pod_log_after_time_contains(pod, expect_log, test_start_time, namespace)
+            verify_pod_log_after_time_contains(pod, expect_log, test_start_time, namespace, container)
             logging(f"Found expected log in pod '{pod}'")
             return
         except AssertionError as e:
@@ -520,4 +552,3 @@ def get_csi_driver_storage_capacity(driver_name="driver.longhorn.io"):
     result = subprocess_exec_cmd(cmd)
     logging(f"CSI driver {driver_name} storageCapacity: {result}")
     return result
-

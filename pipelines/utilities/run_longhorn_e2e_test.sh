@@ -1,6 +1,6 @@
 source pipelines/utilities/appco_env.sh
 
-S3_BACKUP_STORE='s3://backupbucket@us-east-1/backupstore$minio-secret'
+S3_BACKUP_STORE='s3://backupbucket@us-east-1/backupstore$rustfs-secret'
 NFS_BACKUP_STORE='nfs://longhorn-test-nfs-svc.default:/opt/backupstore'
 CIFS_BACKUP_STORE='cifs://longhorn-test-cifs-svc.default/backupstore$cifs-secret'
 AZURITE_BACKUP_STORE='azblob://longhorn-test-azurite@core.windows.net/$azblob-secret'
@@ -90,6 +90,9 @@ run_longhorn_test(){
   # for appco test
   yq e -i 'select(.spec.containers[0].env != null).spec.containers[0].env += {"name": "APPCO_TEST", "value": "'${APPCO_TEST}'"}' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
 
+  # for v2 block device path
+  yq e -i 'select(.spec.containers[0].env != null).spec.containers[0].env += {"name": "BLOCK_DEV_PATH", "value": "'${BLOCK_DEV_PATH}'"}' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
+
   # share instance mapping information between jenkins job agent and test pod for later use, e.g. power on/off nodes.
   if [[ -f "${INSTANCE_MAPPING_PATH}" ]]; then
     kubectl create configmap instance-mapping --from-file=instance_mapping="${INSTANCE_MAPPING_PATH}"
@@ -113,28 +116,7 @@ select(.kind == "Pod").spec.containers[0].volumeMounts += [{
     echo "${INSTANCE_MAPPING_PATH} not found, skipping instance mapping configmap setup"
   fi
 
-  # share public IP mapping information between jenkins job agent and test pod for later use, e.g. ssh to nodes.
-  if [[ -f /tmp/public_ip_mapping ]]; then
-    kubectl create configmap public-ip-mapping --from-file=/tmp/public_ip_mapping
-    yq -i '
-select(.kind == "Pod").spec.volumes += [{
-  "name": "public-ip-mapping",
-  "configMap": {
-    "name": "public-ip-mapping"
-  }
-}]
-' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
-    yq -i '
-select(.kind == "Pod").spec.containers[0].volumeMounts += [{
-  "name": "public-ip-mapping",
-  "mountPath": "/tmp/public_ip_mapping",
-  "subPath": "public_ip_mapping",
-  "readOnly": true
-}]
-' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
-  else
-    echo "/tmp/public_ip_mapping not found, skipping public IP mapping configmap setup"
-  fi
+  # Public IP mapping is generated dynamically in test setup via get_public_ip().
 
   # Keep the VM declaration and the Kubernetes topology selector on the same inventory.
   if [[ -f "${NODE_INVENTORY_PATH}" ]]; then
@@ -212,6 +194,8 @@ select(.kind == "Pod").spec.containers[0].volumeMounts += [{
       CUSTOM_LONGHORN_ENGINE_IMAGE="longhornio/longhorn-engine:v${RAW_VERSION[1]}"
     fi
     yq e -i 'select(.spec.containers[0] != null).spec.containers[0].env += {"name": "CUSTOM_LONGHORN_ENGINE_IMAGE", "value": "'${CUSTOM_LONGHORN_ENGINE_IMAGE}'"}' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
+    yq e -i 'select(.spec.containers[0] != null).spec.containers[0].env += {"name": "APPCO_USERNAME", "value": "'${APPCO_USERNAME}'"}' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
+    yq e -i 'select(.spec.containers[0] != null).spec.containers[0].env += {"name": "APPCO_PASSWORD", "value": "'${APPCO_PASSWORD}'"}' "${LONGHORN_TESTS_MANIFEST_FILE_PATH}"
   elif [[ "${LONGHORN_INSTALL_METHOD}" == "flux" ]]; then
     # flux installs Longhorn by a "released" helm chart that can be found by command like helm search repo longhorn --versions
     # so the HELM_CHART_URL is not the Longhorn repo https://github.com/longhorn/longhorn.git
@@ -252,8 +236,21 @@ select(.kind == "Pod").spec.containers[0].volumeMounts += [{
   fi
 
   # wait longhorn tests to complete
-  while [[ "`kubectl get pod longhorn-test -o=jsonpath='{.status.containerStatuses[?(@.name=="longhorn-test")].state}' 2>&1 | grep -v \"terminated\"`"  ]]; do
-    kubectl logs ${LONGHORN_TEST_POD_NAME} -c longhorn-test -f --since=10s
+  while true; do
+    KUBECTL_ERR_LOG=$(mktemp)
+    POD_STATE=$(kubectl get pod longhorn-test -o=jsonpath='{.status.containerStatuses[?(@.name=="longhorn-test")].state}' 2>"${KUBECTL_ERR_LOG}")
+    if [[ -s "${KUBECTL_ERR_LOG}" ]]; then
+      # only show the last (summary) line instead of the full repeated retry spam
+      tail -n1 "${KUBECTL_ERR_LOG}"
+      sleep 10
+    fi
+    rm -f "${KUBECTL_ERR_LOG}"
+
+    if [[ "${POD_STATE}" == *"terminated"* ]]; then
+      break
+    fi
+
+    kubectl logs ${LONGHORN_TEST_POD_NAME} -c longhorn-test --follow --since=10s
   done
 
   kubectl cp ${LONGHORN_TEST_POD_NAME}:/tmp/test-report/log.html "log.html" -c longhorn-test-report
@@ -317,6 +314,7 @@ run_longhorn_test_out_of_cluster(){
              -e LONGHORN_TRANSIENT_VERSION="${LONGHORN_TRANSIENT_VERSION}"\
              -e K8S_DISTRO="${TF_VAR_k8s_distro_name}"\
              -e OS_DISTRO="${DISTRO}"\
+             -e BLOCK_DEV_PATH="${BLOCK_DEV_PATH}"\
              -e LONGHORN_TEST_TOPOLOGY="${LONGHORN_TEST_TOPOLOGY:-}"\
              -e LONGHORN_NODE_INVENTORY="/tmp/node_inventory.json"\
              --mount source="vol-${IMAGE_NAME}",target=/tmp \

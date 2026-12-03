@@ -58,8 +58,17 @@ class common_keywords:
         return subprocess_exec_cmd(cmd)
 
     def execute_command_and_expect_output(self, cmd, expected_output):
-        res = subprocess_exec_cmd(cmd)
-        retry_count, _ = get_retry_count_and_interval()
+        retry_count, retry_interval = get_retry_count_and_interval()
+        res = None
+        for i in range(retry_count):
+            try:
+                res = subprocess_exec_cmd(cmd)
+                break
+            except Exception as e:
+                logging(f"Execute command {cmd} and expect output {expected_output} error: {e}")
+            time.sleep(retry_interval)
+
+        assert res is not None, f"Failed to execute command {cmd} after {retry_count} retries"
 
         try:
             expected_pattern = re.compile(expected_output, re.DOTALL)
@@ -70,15 +79,6 @@ class common_keywords:
             logging(f"Failed to find {expected_output} in {cmd} result: {res}")
             time.sleep(retry_count)
             assert False, f"Failed to find {expected_output} in {cmd} result: {res}"
-
-    def execute_command_until_success(self, cmd, expected_output):
-        retry_count, retry_interval = get_retry_count_and_interval()
-        for _ in range(retry_count):
-            res = subprocess_exec_cmd(cmd)
-            if expected_output in res:
-                return res
-            time.sleep(retry_interval)
-        assert False, f"'{expected_output}' not found in command result: {res}"
 
     def execute_command_and_wait_for_output(self, cmd, output):
         retry_count, retry_interval = get_retry_count_and_interval()
@@ -111,8 +111,8 @@ class common_keywords:
             time.sleep(retry_interval)
         assert False, f"'{output}' still found in command result: {res}"
 
-    def execute_command_in_pod(self, pod_name, namespace, cmd):
-        return pod_exec(pod_name, namespace, cmd)
+    def execute_command_in_pod(self, pod_name, namespace, cmd, container=None):
+        return pod_exec(pod_name, namespace, cmd, container=container)
 
     def execute_command_in_pod_and_expect_output(self, pod_name, namespace, cmd, expected_output):
         res = pod_exec(pod_name, namespace, cmd)
@@ -127,6 +127,42 @@ class common_keywords:
             logging(f"Failed to find '{expected_output}' in output of '{cmd}' in pod {pod_name}: {res}")
             time.sleep(retry_count)
             assert False, f"Failed to find '{expected_output}' in output of '{cmd}' in pod {pod_name}: {res}"
+
+    def execute_command_in_pod_and_wait_for_output(self, pod_name, namespace, cmd, expected_output):
+        retry_count, retry_interval = get_retry_count_and_interval()
+        try:
+            pattern = re.compile(expected_output, re.DOTALL)
+        except re.error:
+            pattern = re.compile(re.escape(expected_output), re.DOTALL)
+        for i in range(retry_count):
+            logging(f"Waiting for command '{cmd}' in pod {pod_name} to return output matching '{expected_output}' ... ({i})")
+            try:
+                res = pod_exec(pod_name, namespace, cmd)
+                if pattern.search(res):
+                    return
+            except Exception as e:
+                logging(f"Execute command '{cmd}' in pod {pod_name} and wait for output '{expected_output}' error: {e}")
+            time.sleep(retry_interval)
+        assert False, f"Failed to wait for command '{cmd}' in pod {pod_name} returning output matching '{expected_output}'"
+
+    def execute_command_in_pod_and_not_expect_output(self, pod_name, namespace, cmd, unexpected_output):
+        retry_count, retry_interval = get_retry_count_and_interval()
+        try:
+            pattern = re.compile(unexpected_output, re.DOTALL)
+        except re.error:
+            pattern = re.compile(re.escape(unexpected_output), re.DOTALL)
+        for i in range(retry_count):
+            logging(f"Checking command '{cmd}' in pod {pod_name} does not return output matching '{unexpected_output}' ... ({i})")
+            try:
+                res = pod_exec(pod_name, namespace, cmd)
+                if pattern.search(res):
+                    logging(f"Unexpected output matching '{unexpected_output}' found in command '{cmd}' result in pod {pod_name}: {res}")
+                else:
+                    return
+            except Exception as e:
+                logging(f"Execute command '{cmd}' in pod {pod_name} and check for unexpected output '{unexpected_output}' error: {e}")
+            time.sleep(retry_interval)
+        assert False, f"Unexpected output matching '{unexpected_output}' found in command '{cmd}' result in pod {pod_name}: {res}"
 
     def cleanup_events(self):
         cleanup_events()

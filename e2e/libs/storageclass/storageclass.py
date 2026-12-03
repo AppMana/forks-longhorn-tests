@@ -12,7 +12,7 @@ class StorageClass():
     def __init__(self):
         self.api = client.StorageV1Api()
 
-    def create(self, name, numberOfReplicas, migratable, dataLocality, fromBackup, nfsOptions, dataEngine, encrypted, recurringJobSelector, volumeBindingMode, allowedTopologies, backingImage, backingImageDataSourceType, backingImageDataSourceParameters, nodeSelector, fsType):
+    def create(self, name, numberOfReplicas, migratable, dataLocality, fromBackup, nfsOptions, dataEngine, encrypted, recurringJobSelector, volumeBindingMode, allowedTopologies, backingImage, backingImageDataSourceType, backingImageDataSourceParameters, nodeSelector, diskSelector, volumeTopology=None, replicaZoneSoftAntiAffinity=None, dataLayout=None, fsType=None, replicaSoftAntiAffinity=None, nvmeTcpNrIoQueues=None):
 
         filepath = "./templates/workload/storageclass.yaml"
 
@@ -34,13 +34,11 @@ class StorageClass():
                 manifest_dict['parameters']['dataEngine'] = dataEngine
             if nodeSelector:
                 manifest_dict['parameters']['nodeSelector'] = nodeSelector
-            if fsType:
-                manifest_dict['parameters']['fsType'] = fsType
+            if diskSelector:
+                manifest_dict['parameters']['diskSelector'] = diskSelector
 
             if encrypted == "true":
                 manifest_dict['parameters']['encrypted'] = encrypted
-                manifest_dict['parameters']['csi.storage.k8s.io/provisioner-secret-name'] = "longhorn-crypto"
-                manifest_dict['parameters']['csi.storage.k8s.io/provisioner-secret-namespace'] = constant.LONGHORN_NAMESPACE
                 manifest_dict['parameters']['csi.storage.k8s.io/node-publish-secret-name'] = "longhorn-crypto"
                 manifest_dict['parameters']['csi.storage.k8s.io/node-publish-secret-namespace'] = constant.LONGHORN_NAMESPACE
                 manifest_dict['parameters']['csi.storage.k8s.io/node-stage-secret-name'] = "longhorn-crypto"
@@ -72,6 +70,32 @@ class StorageClass():
 
             if backingImageDataSourceParameters:
                 manifest_dict['parameters']['backingImageDataSourceParameters'] = backingImageDataSourceParameters
+
+            if volumeTopology:
+                manifest_dict['parameters']['volumeTopology'] = volumeTopology
+
+            if replicaZoneSoftAntiAffinity:
+                manifest_dict['parameters']['replicaZoneSoftAntiAffinity'] = replicaZoneSoftAntiAffinity
+
+            if replicaSoftAntiAffinity:
+                manifest_dict['parameters']['replicaSoftAntiAffinity'] = replicaSoftAntiAffinity
+
+            if dataLayout:
+                for key, value in dataLayout.items():
+                    manifest_dict['parameters'][f'dataLayout.{key}'] = str(value)
+
+            if fsType:
+                manifest_dict['parameters']['fsType'] = fsType
+
+            if nvmeTcpNrIoQueues:
+                manifest_dict['parameters']['nvmeTcpNrIoQueues'] = nvmeTcpNrIoQueues
+
+            if dataLayout:
+                # dataLayout is a nested config (e.g. {"type": "sharded", "mode": "erasureCoding",
+                # "dataChunks": 2, ...}), but StorageClass parameters must be flat key/value
+                # strings, so flatten it into dot-prefixed keys, e.g. dataLayout.type.
+                for key, value in dataLayout.items():
+                    manifest_dict['parameters'][f'dataLayout.{key}'] = str(value)
 
             self.api.create_storage_class(body=manifest_dict)
 

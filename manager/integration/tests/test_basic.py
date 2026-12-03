@@ -785,7 +785,7 @@ def test_backup_block_deletion(set_random_backupstore, client, core_api, volume_
 
     Setup:
 
-    1. Setup minio as S3 backupstore
+    1. Setup RustFS as S3 backupstore
 
     Steps:
 
@@ -1242,7 +1242,7 @@ def test_backup_volume_list(set_random_backupstore, client, core_api):  # NOQA
     does not stop us from listing all the other backup volumes. Otherwise a
     single faulty backup can block the retrieval of all known backup volumes.
     Setup:
-    1. Setup minio as S3 backupstore
+    1. Setup RustFS as S3 backupstore
     Steps:
     1.  Create a volume(1,2) and attach to the current node
     2.  write some data to volume(1,2)
@@ -1332,7 +1332,7 @@ def test_backup_metadata_deletion(set_random_backupstore, client, core_api, volu
 
     Setup:
 
-    1. Setup minio as S3 backupstore
+    1. Setup RustFS as S3 backupstore
     2. Cleanup backupstore
 
     Steps:
@@ -5400,7 +5400,7 @@ def test_space_usage_for_rebuilding_only_volume(client, volume_name, request):  
     snap_offset = 1
     volume_endpoint = get_volume_endpoint(volume)
     write_volume_dev_random_mb_data(volume_endpoint,
-                                    snap_offset, 3000, 10)
+                                    snap_offset, 3000)
 
     snap2 = create_snapshot(client, volume_name)
     volume.snapshotCRDelete(name=snap2.name)
@@ -5412,7 +5412,7 @@ def test_space_usage_for_rebuilding_only_volume(client, volume_name, request):  
         wait_for_snapshot_purge(client, volume_name, snap2.name)
 
     write_volume_dev_random_mb_data(volume_endpoint,
-                                    snap_offset, 3000, 10)
+                                    snap_offset, 3000)
 
     for r in volume.replicas:
         if r.hostId != lht_hostId:
@@ -5468,7 +5468,7 @@ def test_space_usage_for_rebuilding_only_volume_worst_scenario(client, volume_na
     snap_offset = 1
     volume_endpoint = get_volume_endpoint(volume)
     write_volume_dev_random_mb_data(volume_endpoint,
-                                    snap_offset, 2000, 10)
+                                    snap_offset, 2000)
     snap1 = create_snapshot(client, volume_name)
     volume.snapshotCRDelete(name=snap1.name)
     volume.snapshotPurge()
@@ -5479,7 +5479,7 @@ def test_space_usage_for_rebuilding_only_volume_worst_scenario(client, volume_na
         wait_for_snapshot_purge(client, volume_name, snap1.name)
 
     write_volume_dev_random_mb_data(volume_endpoint,
-                                    snap_offset, 2000, 10)
+                                    snap_offset, 2000)
 
     for r in volume.replicas:
         if r.hostId != lht_hostId:
@@ -5489,7 +5489,7 @@ def test_space_usage_for_rebuilding_only_volume_worst_scenario(client, volume_na
     wait_for_volume_degraded(client, volume_name)
     wait_for_rebuild_start(client, volume_name)
     write_volume_dev_random_mb_data(volume_endpoint,
-                                    snap_offset, 2000, 10)
+                                    snap_offset, 2000)
 
     wait_for_rebuild_complete(client, volume_name)
     volume = client.by_id_volume(volume_name)

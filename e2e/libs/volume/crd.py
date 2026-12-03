@@ -30,7 +30,7 @@ class CRD(Base):
         self.core_api = client.CoreV1Api()
         self.obj_api = client.CustomObjectsApi()
 
-    def create(self, volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, nodeSelector, diskSelector, backupBlockSize, rebuildConcurrentSyncLimit, snapshotMaxCount, replicaAutoBalance, dataSource="", retry=True):
+    def create(self, volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, nodeSelector, diskSelector, backupBlockSize, rebuildConcurrentSyncLimit, snapshotMaxCount, replicaAutoBalance, dataSource="", cloneMode="", retry=True, dataLayout=None):
         longhorn_version = get_longhorn_client().by_id_setting('current-longhorn-version').value
         version_doesnt_support_block_backup_size_setting = ['v1.7', 'v1.8', 'v1.9']
         size = str(convert_size_to_bytes(size))
@@ -72,6 +72,16 @@ class CRD(Base):
 
         if dataSource:
             body["spec"]["dataSource"] = dataSource
+
+        if cloneMode:
+            body["spec"]["cloneMode"] = cloneMode
+
+        if dataLayout:
+            layout = dict(dataLayout)
+            for int_field in ("dataChunks", "parityChunks", "stripSizeKB"):
+                if int_field in layout:
+                    layout[int_field] = int(layout[int_field])
+            body["spec"]["dataLayout"] = layout
 
         if not Standby and not any(ver in longhorn_version for ver in version_doesnt_support_block_backup_size_setting):
             body["spec"]["backupBlockSize"] = backupBlockSize
@@ -202,6 +212,7 @@ class CRD(Base):
     def detach(self, volume_name, node_name):
         for i in range(self.retry_count):
             logging(f"Detaching volume {volume_name} from node {node_name} ... ({i})")
+            deleted = False
             try:
                 body = get_cr(
                     group="longhorn.io",
@@ -210,7 +221,20 @@ class CRD(Base):
                     plural="volumeattachments",
                     name=volume_name
                 )
-                del body['spec']['attachmentTickets'][node_name]
+                try:
+                    del body['spec']['attachmentTickets'][node_name]
+                    deleted = True
+                except Exception as e:
+                    logging(f"Failed to delete attachment ticket {node_name}: {e}")
+                    logging(f"Trying to delete attachment ticket with nodeID {node_name} ...")
+                    for ticket in body['spec']['attachmentTickets']:
+                        if body['spec']['attachmentTickets'][ticket]['nodeID'] == node_name:
+                            del body['spec']['attachmentTickets'][ticket]
+                            deleted = True
+                            break
+
+                if not deleted:
+                    raise RuntimeError(f"Failed to find attachment ticket for {node_name} from volume {volume_name}")
 
                 self.obj_api.replace_namespaced_custom_object(
                     group="longhorn.io",
@@ -396,6 +420,9 @@ class CRD(Base):
     def get_replica_name_on_node(self, volume_name, node_name):
         return Rest().get_replica_name_on_node(volume_name, node_name)
 
+    def get_running_replica_name_on_node(self, volume_name, node_name):
+        return Rest().get_running_replica_name_on_node(volume_name, node_name)
+
     def wait_for_replica_count(self, volume_name, node_name, replica_count, running):
         return Rest().wait_for_replica_count(volume_name, node_name, replica_count, running)
 
@@ -556,26 +583,37 @@ class CRD(Base):
         return Rest().expand(volume_name, size)
 
     def wait_for_volume_expand_to_size(self, volume_name, expected_size):
+        """
+        Wait until engine.spec.volumeSize and engine.status.currentSize
+        both equal the expected size.
+        """
         engine = None
+        engine_spec_size = 0
         engine_current_size = 0
         engine_expected_size = convert_size_to_bytes(expected_size)
         for i in range(self.retry_count):
             engine = self.engine.get_engine(volume_name)
+            engine_spec_size = int(engine['spec']['volumeSize'])
             # there is no current size for a stopped engine
             if engine['status']['currentState'] == 'stopped':
-                engine_current_size = int(engine['spec']['volumeSize'])
+                engine_current_size = engine_spec_size
             else:
                 engine_current_size = int(engine['status']['currentSize'])
 
-            if engine_current_size == engine_expected_size:
+            if engine_spec_size == engine_expected_size and \
+                    engine_current_size == engine_expected_size:
                 break
 
-            logging(f"Waiting for volume engine expand from {engine_current_size} to {expected_size} ({i}) ...")
+            logging(f"Waiting for volume {volume_name} engine size to be {engine_expected_size}: "
+                    f"spec.volumeSize={engine_spec_size}, status.currentSize={engine_current_size} ({i}) ...")
 
             time.sleep(self.retry_interval)
 
         assert engine is not None
-        assert engine_current_size == engine_expected_size
+        assert engine_spec_size == engine_expected_size, \
+            f"Expected volume {volume_name} engine spec.volumeSize {engine_expected_size}, but it's {engine_spec_size}"
+        assert engine_current_size == engine_expected_size, \
+            f"Expected volume {volume_name} engine status.currentSize {engine_expected_size}, but it's {engine_current_size}"
 
     def get_endpoint(self, volume_name):
         return Rest().get_endpoint(volume_name)
@@ -605,6 +643,57 @@ class CRD(Base):
             self.set_data_checksum(volume_name, data_id, checksum)
         logging(f"Storing volume {volume_name} data last recorded checksum = {checksum}")
         self.set_last_data_checksum(volume_name, checksum)
+        return checksum
+
+    def write_data_at_offset(self, volume_name, size_mb, offset_mb):
+        """Write random data at offset_mb, store checksum and position for later verification."""
+        self.wait_for_volume_state(volume_name, "attached")
+
+        for i in range(self.retry_count):
+            node_name = self.get(volume_name)["spec"]["nodeID"]
+            if node_name:
+                break
+            time.sleep(self.retry_interval)
+
+        endpoint = self.get_endpoint(volume_name)
+
+        # Wait for the block device to reflect the expanded size before writing.
+        # After the SPDK engine resizes, the OS block device may lag briefly.
+        required_bytes = (offset_mb + size_mb) * 1024 * 1024
+        for i in range(self.retry_count):
+            size_cmd = ["sh", "-c", f"blockdev --getsize64 {endpoint} 2>/dev/null || echo 0"]
+            dev_size_str = NodeExec(node_name).issue_cmd(size_cmd).strip()
+            try:
+                dev_size = int(dev_size_str)
+            except ValueError:
+                dev_size = 0
+            if dev_size >= required_bytes:
+                break
+            logging(f"Waiting for {endpoint} block device size {dev_size} >= {required_bytes} ({i}) ...")
+            time.sleep(self.retry_interval)
+
+        cmd = [
+            "sh", "-c",
+            f"dd if=/dev/urandom of={endpoint} bs=1M seek={offset_mb} count={size_mb} status=none; "
+            f"sync {endpoint} 2>/dev/null; "
+            f"dd if={endpoint} bs=1M skip={offset_mb} count={size_mb} 2>/dev/null | md5sum | awk '{{print $1}}' | tr -d ' \n'"
+        ]
+        checksum = NodeExec(node_name).issue_cmd(cmd)
+        logging(f"Wrote volume {volume_name} data at offset {offset_mb}MB, checksum = {checksum}")
+        return checksum
+
+    def get_checksum_at_offset(self, volume_name, offset_mb, size_mb):
+        """Return the checksum of the region at the given offset.
+
+        The caller must make sure the volume is attached before calling this.
+        """
+        node_name = self.get(volume_name)["spec"]["nodeID"]
+        assert node_name, \
+            f"Volume {volume_name} has no spec.nodeID; it must be attached before reading"
+        endpoint = self.get_endpoint(volume_name)
+        cmd = f"dd if={endpoint} bs=1M skip={offset_mb} count={size_mb} 2>/dev/null | md5sum | awk '{{print $1}}' | tr -d ' \n'"
+        checksum = NodeExec(node_name).issue_cmd(["sh", "-c", cmd])
+        logging(f"Volume {volume_name} checksum at offset {offset_mb}MB (size {size_mb}MB) = {checksum}")
         return checksum
 
     def prefill_with_fio(self, volume_name, size):
@@ -792,7 +881,13 @@ class CRD(Base):
             assert False, message
 
     def get_checksum(self, volume_name):
+        """Return the checksum of the volume.
+
+        The caller must make sure the volume is attached before calling this.
+        """
         node_name = self.get(volume_name)["spec"]["nodeID"]
+        assert node_name, \
+            f"Volume {volume_name} has no spec.nodeID; it must be attached before reading"
         endpoint = self.get_endpoint(volume_name)
         checksum = NodeExec(node_name).issue_cmd(
             ["sh", "-c", f"md5sum {endpoint} | awk '{{print $1}}' | tr -d ' \n'"])
@@ -800,7 +895,13 @@ class CRD(Base):
         return checksum
 
     def get_sha512sum(self, volume_name):
+        """Return the checksum of the volume.
+
+        The caller must make sure the volume is attached before calling this.
+        """
         node_name = self.get(volume_name)["spec"]["nodeID"]
+        assert node_name, \
+            f"Volume {volume_name} has no spec.nodeID; it must be attached before reading"
         endpoint = self.get_endpoint(volume_name)
         checksum = NodeExec(node_name).issue_cmd(
             ["sh", "-c", f"sha512sum {endpoint} | awk '{{print $1}}' | tr -d ' \n'"])
@@ -820,6 +921,48 @@ class CRD(Base):
             node_set.add(replica['status']['ownerID'])
         assert len(replica_list) == len(node_set), f"unexpected replicas on the same node: {replica_list}"
 
+    def wait_for_volume_replicas_in_topology_domain(self, volume_name, topology_key, domain_value):
+        mismatched_replicas = {}
+        for i in range(self.retry_count):
+            logging(f"Waiting for volume {volume_name} replicas to be in {topology_key}={domain_value} ... ({i})")
+            try:
+                cmd = f"kubectl get replicas.longhorn.io -n {constant.LONGHORN_NAMESPACE} " \
+                      f"-l longhornvolume={volume_name} -o yaml"
+                res = yaml.safe_load(subprocess_exec_cmd(cmd))
+                replica_list = res.get("items", [])
+
+                mismatched_replicas = {}
+                for replica in replica_list:
+                    if replica['status'].get('currentState') != 'running':
+                        continue
+
+                    node_name = replica['status'].get('ownerID', '')
+                    if not node_name:
+                        continue
+
+                    node_cmd = f"kubectl get node {node_name} " \
+                               f"-o jsonpath='{{.metadata.labels.{topology_key.replace('.', '\\.')}}}'"
+                    actual_value = subprocess_exec_cmd(node_cmd).strip()
+
+                    if actual_value != domain_value:
+                        mismatched_replicas[replica['metadata']['name']] = {
+                            "node": node_name,
+                            topology_key: actual_value
+                        }
+
+                if not mismatched_replicas:
+                    return
+            except Exception as e:
+                logging(f"Getting volume {volume_name} replicas error: {e}")
+            time.sleep(self.retry_interval)
+        assert not mismatched_replicas, \
+            f"Expected all replicas of volume {volume_name} to be in {topology_key}={domain_value}, " \
+            f"but found mismatched replicas: {mismatched_replicas}"
+
+    def get_topology_requirement(self, volume_name):
+        volume = self.get(volume_name)
+        return volume['spec'].get('topologyRequirement', None)
+
     def update_volume_spec(self, volume_name, key, value):
         # retry conflict error
         for i in range(self.retry_count):
@@ -827,7 +970,7 @@ class CRD(Base):
             try:
                 volume = self.get(volume_name)
                 spec = volume['spec']
-                if key in ["numberOfReplicas", "rebuildConcurrentSyncLimit", "staleReplicaTimeout"]:
+                if key in ["numberOfReplicas", "rebuildConcurrentSyncLimit", "staleReplicaTimeout", "nvmeTcpNrIoQueues"]:
                     spec[key] = int(value)
                 else:
                     spec[key] = value
@@ -847,6 +990,33 @@ class CRD(Base):
                     raise e
             time.sleep(self.retry_interval)
 
+    def enable_volume_frontend(self, volume_name):
+        for i in range(self.retry_count):
+            logging(f"Enabling frontend of volume {volume_name} ... ({i})")
+            try:
+                body = get_cr(
+                    group="longhorn.io",
+                    version="v1beta2",
+                    namespace=constant.LONGHORN_NAMESPACE,
+                    plural="volumeattachments",
+                    name=volume_name
+                )
+                for ticket in body['spec']['attachmentTickets'].values():
+                    ticket['parameters']['disableFrontend'] = "false"
+                self.obj_api.patch_namespaced_custom_object(
+                    group="longhorn.io",
+                    version="v1beta2",
+                    namespace=constant.LONGHORN_NAMESPACE,
+                    plural="volumeattachments",
+                    name=volume_name,
+                    body=body
+                )
+                break
+            except Exception as e:
+                logging(f"Failed to enable frontend of volume {volume_name}: {e}")
+            time.sleep(self.retry_interval)
+        self.wait_for_volume_status(volume_name, "frontendDisabled", False)
+
     def activate(self, volume_name):
         return Rest().activate(volume_name)
 
@@ -862,6 +1032,23 @@ class CRD(Base):
         volume = self.get(volume_name)
         assert str(volume["spec"][setting_name]) == value, \
             f"Expected volume {volume_name} setting {setting_name} is {value}, but it's {str(volume['spec'][setting_name])}"
+
+    def wait_for_volume_setting(self, volume_name, setting_name, value):
+        if isinstance(value, str) and value[-2:] in ("Gi", "Mi"):
+            value = str(convert_size_to_bytes(value))
+        for i in range(self.retry_count):
+            logging(f"Waiting for volume {volume_name} setting {setting_name} to be {value!r} ... ({i})")
+            try:
+                volume = self.get(volume_name)
+                if str(volume["spec"][setting_name]) == value:
+                    return
+            except Exception as e:
+                logging(f"Getting volume {volume_name} error: {e}")
+            time.sleep(self.retry_interval)
+        volume = self.get(volume_name)
+        assert False, \
+            f"Timed out waiting for volume {volume_name} setting {setting_name} to be {value!r}, " \
+            f"current value is {str(volume['spec'][setting_name])!r}"
 
     def trim_filesystem(self, volume_name, is_expect_fail=False):
         return Rest().trim_filesystem(volume_name, is_expect_fail=is_expect_fail)

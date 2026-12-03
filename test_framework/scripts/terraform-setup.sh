@@ -17,10 +17,17 @@ terraform_setup(){
     if terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -json | jq -e 'has("node_inventory")' >/dev/null; then
       terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw node_inventory > /tmp/node_inventory.json
     fi
+
+    # the airgap registry is created in the cluster's VPC, so its address is only known after apply
+    if [[ "${TF_VAR_airgap}" == true && "${DISTRO}" == "sles" ]]; then
+      terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw registry_url > ${TF_VAR_tf_workspace}/registry_url
+      terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw registry_username > ${TF_VAR_tf_workspace}/registry_username
+      terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw registry_password > ${TF_VAR_tf_workspace}/registry_password
+    fi
   elif [[ ${LONGHORN_TEST_CLOUDPROVIDER} == "harvester" ]]; then
     terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw kube_config > ${TF_VAR_tf_workspace}/kube_config.yaml
     terraform -chdir=${TF_VAR_tf_workspace}/terraform/${LONGHORN_TEST_CLOUDPROVIDER}/${DISTRO} output -raw cluster_id > /tmp/cluster_id
-    until [ "$(KUBECONFIG=${TF_VAR_tf_workspace}/kube_config.yaml kubectl get nodes -o jsonpath='{.items[*].status.conditions}' | jq '.[] | select(.type  == "Ready").status' | grep -ci true)" -eq 4 ]; do
+    until [ "$(KUBECONFIG=${TF_VAR_tf_workspace}/kube_config.yaml kubectl get nodes -o jsonpath='{.items[*].status.conditions}' | jq '.[] | select(.type  == "Ready").status' | grep -ci true)" -ge 4 ]; do
       echo "waiting for harvester cluster nodes to be running"
       sleep 2
     done

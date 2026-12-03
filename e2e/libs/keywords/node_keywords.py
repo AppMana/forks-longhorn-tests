@@ -11,6 +11,9 @@ class node_keywords:
     def list_node_names_by_role(self, role):
         return self.node.list_node_names_by_role(role)
 
+    def get_node_label_value(self, node_name, label_key):
+        return self.node.get_node_label_value(node_name, label_key)
+
     def mount_disk(self, disk_name, node_name):
         logging(f"Mount device /dev/longhorn/{disk_name} on node {node_name}")
         return self.node.mount_disk(disk_name, node_name)
@@ -26,11 +29,17 @@ class node_keywords:
         }
         self.node.add_disk(node_name, disk, wait)
 
+    def get_default_block_disk_path_on_node(self, node_name, disk_path):
+        return self.node.get_default_block_disk_path(node_name, disk_path)
+
     def cleanup_disks(self, data_engine, default_block_disk_path=None):
         nodes = self.node.list_node_names_by_role("worker")
         for node_name in nodes:
             logging(f"Resetting node {node_name} disks to default")
-            self.node.reset_disks(node_name, data_engine, default_block_disk_path)
+            block_disk_path = default_block_disk_path
+            if data_engine == "v2":
+                block_disk_path = self.node.get_default_block_disk_path(node_name, default_block_disk_path)
+            self.node.reset_disks(node_name, data_engine, block_disk_path)
 
     def reset_node_disks_tags(self):
         nodes = self.node.list_node_names_by_role("worker")
@@ -54,14 +63,24 @@ class node_keywords:
     def set_node_disks_tags(self, node_name, *tags):
         self.node.set_node_disks_tags(node_name, tags)
 
+    def set_disk_tags(self, node_name, disk_name, *tags):
+        self.node.set_disk_tags(node_name, disk_name, tags)
+
+    def get_default_disk_name(self, node_name, data_engine="v1"):
+        return self.node.get_default_disk_name(node_name, data_engine)
+
     def label_node(self, node_name, label):
         self.node.label_node(node_name, label)
+
+    def taint_node(self, node_name, taint):
+        self.node.taint_node(node_name, taint)
 
     def cleanup_node_labels(self):
         self.node.cleanup_node_labels()
 
     def cleanup_node_taints(self):
         self.node.cleanup_node_taints()
+
 
     def disable_disk(self, node_name, disk_name, wait=True):
         self.node.set_disk_scheduling(node_name, disk_name, allowScheduling=False, wait=wait)
@@ -173,3 +192,33 @@ class node_keywords:
 
     def remove_dir(self, dir_path, node_name):
         self.node.remove_dir(dir_path, node_name)
+
+    def is_bdf_disk_path(self, disk_path):
+        return self.node.is_bdf_disk_path(disk_path)
+
+    def get_disk_device_driver(self, node_name, bdf):
+        return self.node.get_disk_device_driver(node_name, bdf)
+
+    def bind_disk_device_to_userspace_driver(self, node_name, bdf):
+        self.node.bind_disk_device_to_userspace_driver(node_name, bdf)
+
+    def unbind_disk_device_from_userspace_driver(self, node_name, bdf):
+        self.node.unbind_disk_device_from_userspace_driver(node_name, bdf)
+
+    def wait_for_disk_device_released(self, node_name, bdf):
+        self.node.wait_for_disk_device_released(node_name, bdf)
+
+    def wait_for_disk_condition(self, node_name, disk_name, condition_type, status, reason=None):
+        self.node.wait_for_disk_condition(node_name, disk_name, condition_type, status, reason or None)
+
+    def check_disk_uuid_unchanged(self, node_name, disk_name, expected_uuid):
+        self.node.check_disk_uuid_unchanged(node_name, disk_name, expected_uuid)
+
+    def wait_for_disk_path_kept_empty(self, node_name, disk_path):
+        self.node.wait_for_disk_path_kept_empty(node_name, disk_path)
+
+    def wait_for_disk_schedulable(self, node_name, disk_name):
+        self.node.wait_for_disk_schedulable(node_name, disk_name)
+
+    def delete_longhorn_node(self, node_name):
+        self.node.delete_node(node_name)

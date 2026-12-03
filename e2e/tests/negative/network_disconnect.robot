@@ -16,6 +16,9 @@ Resource    ../keywords/network.resource
 Resource    ../keywords/setting.resource
 Resource    ../keywords/k8s.resource
 Resource    ../keywords/node.resource
+Resource    ../keywords/host.resource
+Resource    ../keywords/engine.resource
+Resource    ../keywords/replica.resource
 
 Test Setup    Set up test environment
 Test Teardown    Cleanup test resources
@@ -279,3 +282,115 @@ Test Large Volume Replica Rebuilding Resilience
 
     And Wait for volume 0 healthy
     And Check volume 0 data is intact
+
+Test Replica Rebuild Survives Lost TCP Keepalive Response
+    [Tags]    replica-rebuilding    v1
+    [Documentation]    Test that losing replies on an idle FileSend connection does not cancel an active replica rebuild.
+    ...
+    ...                Issue: https://github.com/longhorn/longhorn/issues/13703
+    ...                The affected listener resets this connection after one unanswered TCP keepalive,
+    ...                canceling the independent ssync HTTP transfer.
+    ...
+    ...                Test Steps:
+    ...                1. Cordon node 2 and create a V1 volume with replicas on nodes 0 and 1.
+    ...                2. Attach the volume to node 0 and write 512 MiB of allocated data.
+    ...                3. Limit source-to-target rebuild traffic to 50 Mbit so the rebuild lasts over 40 seconds.
+    ...                   Traffic from the source sync-agent port is exempt from the limit.
+    ...                4. Delete the replica on node 1, making node 0 the source and node 1 the rebuild target.
+    ...                5. Find the established FileSend connection from the target to the source sync-agent.
+    ...                6. Drop replies on only that connection for 45 seconds. The ssync HTTP data connections remain active.
+    ...                7. After 40 seconds, verify that the original FileSend connection is still established.
+    ...                8. Verify that rebuilding completes and the data is intact.
+    IF    '${DATA_ENGINE}' != 'v1'
+        Skip    This test only applies to the V1 data engine
+    END
+
+    Given Cordon node 2
+    And Create volume 0    size=1Gi    numberOfReplicas=2    dataEngine=v1
+    And Attach volume 0 to node 0
+    And Wait for volume 0 healthy
+    And Prefill volume 0 with fio    size=512M
+
+    ${rebuild_network} =    Limit V1 volume 0 rebuild traffic from node 0 to node 1 to 50 Mbit
+    TRY
+        When Delete volume 0 replica on node 1
+        And Wait until volume 0 replica rebuilding started on node 1
+        ${file_send_connection} =    Wait for FileSend connection    ${rebuild_network}
+
+        When Drop replies to FileSend connection for 45 seconds    ${file_send_connection}
+        And Sleep    40
+        Then FileSend connection should remain established    ${file_send_connection}
+
+        And Wait for volume 0 healthy
+        And Check volume 0 data is intact
+    FINALLY
+        Remove V1 replica rebuild traffic limit    ${rebuild_network}
+    END
+
+Test Transient Replica Status RPC Failure Does Not Fail Healthy Replica
+    [Tags]    v1    replica
+    [Documentation]    Test that a transient failure of the replica status (sync agent) RPC does not mark a
+    ...                healthy replica as failed or fault the volume.
+    ...
+    ...                Issue: https://github.com/longhorn/longhorn/issues/13943
+    ...
+    ...                Test Steps:
+    ...                1. Disable auto-salvage setting so a failed replica is not hidden by auto-salvage.
+    ...                2. Create a V1 strict-local volume with 1 replica and attach it to node 0.
+    ...                   The engine and the replica are both in the same instance manager pod.
+    ...                3. Write some data to the volume.
+    ...                4. In the engine instance manager pod, reject (TCP RST) only the traffic to the
+    ...                   replica sync agent port (replica port + 2) for 1.5 seconds, repeated 12 times
+    ...                   with 2.6 seconds interval (the replica status is polled every 5 seconds,
+    ...                   so the polls are hit). The replica control and data ports remain reachable.
+    ...                5. The volume should be kept in healthy (the replica is not marked failed).
+    ...                6. The data should be intact.
+    IF    '${DATA_ENGINE}' != 'v1'
+        Skip    This test only applies to the V1 data engine
+    END
+
+    Given Setting auto-salvage is set to false
+    And Create volume 0    size=2Gi    numberOfReplicas=1    dataLocality=strict-local    dataEngine=v1
+    And Attach volume 0 to node 0
+    And Wait for volume 0 healthy
+    And Write data to volume 0
+
+    ${pod_name} =    Get volume 0 engine instance manager name
+    ${target_ip} =    Get volume 0 replica IP on node 0
+    ${replica_port} =    Get volume 0 replica port on node 0
+    # The replica's control (replica port) and data (replica port + 1) ports stay reachable throughout.
+    # Only the sync agent (replica port + 2) port is rejected.
+    ${target_port} =    Evaluate    ${replica_port} + 2
+    ${rule} =    Set Variable    -p tcp -d ${target_ip} --dport ${target_port} -j REJECT --reject-with tcp-reset
+    ${command} =    Set Variable
+    ...    for i in $(seq 12); do iptables -w -I OUTPUT 1 ${rule}; sleep 1.5; iptables -w -D OUTPUT ${rule}; sleep 2.6; done
+    When Manipulate pod egress traffic    ${pod_name}    ${command}
+    Then Check volume 0 kept in healthy
+    And Check volume 0 data is intact
+
+Disrupt Data Plane Traffic While Workload Heavy Writing
+    [Documentation]    Disrupt the data plane traffic of a workload while it is heavily writing data.
+    ...                Issue: https://github.com/longhorn/longhorn/issues/13452
+    ...                Test Steps:
+    ...                1. Create a statefulset.
+    ...                2. Keep writing data to the statefulset.
+    ...                3. Disrupt the data plane traffic of the statefulset for a few minutes.
+    ...                4. Wait for the volume's globalmount show emergency_ro by running
+    ...                   `grep emergency_ro /proc/mounts` on the volume node.
+    ...                5. After the data plane traffic recovered, wait for the statefulset pod stable,
+    ...                   it should still be able to read/write data without problems.
+    Given Create storageclass longhorn-test with    dataEngine=${DATA_ENGINE}
+    And Create statefulset 0 using RWO volume with longhorn-test storageclass
+
+    And Keep writing data to pod of statefulset 0
+    ${volume_node} =    Get statefulset 0 volume node
+    When Drop instance-manager egress traffic of statefulset 0 for 180 seconds without waiting for completion
+    Then Run command on node ${volume_node} and wait for output
+    ...    grep emergency_ro /proc/mounts
+    ...    emergency_ro
+    # to ensure the data plane traffic has been recovered
+    And Sleep    180
+
+    And Wait for volume of statefulset 0 healthy
+    And Wait for statefulset 0 pods stable
+    And Check statefulset 0 works

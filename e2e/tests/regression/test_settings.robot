@@ -14,14 +14,49 @@ Resource    ../keywords/longhorn.resource
 Resource    ../keywords/backupstore.resource
 Resource    ../keywords/sharemanager.resource
 Resource    ../keywords/storageclass.resource
-Resource    ../keywords/workload.resource
 Resource    ../keywords/snapshot.resource
 Resource    ../keywords/engine_image.resource
+Resource    ../keywords/k8s.resource
 
 Test Setup    Set up test environment
 Test Teardown    Cleanup test resources
 
 *** Keywords ***
+Verify data-engine-cpu-mask ${input} normalizes to ${expected}
+    update_setting    data-engine-cpu-mask    ${input}    retry=False
+    ${actual} =    get_setting    data-engine-cpu-mask
+    Should Be Equal    ${actual}    ${expected}
+
+Verify spdk_tgt cpu mask is ${mask} on all v2 instance manager pods
+    ${worker_nodes} =    get_worker_nodes
+    FOR    ${node_name}    IN    @{worker_nodes}
+        ${im_pod} =    get_instance_manager_pod_on_node    ${node_name}    v2
+        Run command in pod ${LONGHORN_NAMESPACE}/${im_pod} and wait for output
+        ...    pgrep -af ^spdk_tgt
+        ...    -m ${mask}
+    END
+
+Get host network interface command
+    ${HOST_PROVIDER}=    Get Environment Variable    HOST_PROVIDER    aws
+    IF    '${HOST_PROVIDER}' == 'harvester'
+        ${cmd} =    Set Variable    cat /host/sys/class/net/enp1s0/queues/rx-*/rps_cpus 2>/dev/null || cat /host/sys/class/net/eth0/queues/rx-*/rps_cpus
+    ELSE
+        ${cmd} =    Set Variable    cat /host/sys/class/net/eth0/queues/rx-*/rps_cpus
+    END
+    RETURN    ${cmd}
+
+Verify host rps_cpus isolation on all worker nodes
+    [Arguments]    ${isolation_enabled}
+    ${cmd} =    Get host network interface command
+    ${worker_nodes} =    get_worker_nodes
+    FOR    ${node_name}    IN    @{worker_nodes}
+        ${im_pod} =    get_instance_manager_pod_on_node    ${node_name}    v2
+        ${expected_regex} =    get_expected_rps_cpus_regex    ${node_name}    ${isolation_enabled}
+        Run command in pod ${LONGHORN_NAMESPACE}/${im_pod} and wait for output
+        ...    ${cmd} | sort -u
+        ...    ${expected_regex}
+    END
+
 Verify TooManySnapshots Condition After Creating Snapshots
     [Documentation]    Create a volume, create snapshots up to the expected warning threshold,
     ...                verify TooManySnapshots condition becomes True with the expected threshold
@@ -214,7 +249,13 @@ Test Setting Blacklist For Auto Delete Pod
     And Create persistentvolumeclaim 0    volume_type=RWO    sc_name=longhorn-test
     And Create deployment 0 with persistentvolumeclaim 0 and liveness probe
 
-    When Delete ${DATA_ENGINE} instance manager of deployment 0 volume
+    # Retry the instance manager deletion until the deployment pods are restarted by the disruption,
+    # since a single deletion might not make the pods restart reliably.
+    FOR    ${i}    IN RANGE    5
+        When Delete ${DATA_ENGINE} instance manager of deployment 0 volume
+        ${restarted} =    Wait for deployment 0 pods restarted    timeout=60
+        IF    ${restarted}    BREAK
+    END
     And Wait for deployment 0 pod stuck in CrashLoopBackOff
 
     When Setting blacklist-for-auto-delete-pod-when-volume-detached-unexpectedly is set to apps/DaemonSet
@@ -366,14 +407,14 @@ Test Engine Image Liveness Probe DaemonSet Auto Update
     When Setting engine-image-pod-liveness-probe-timeout is set to 15
     And Setting engine-image-pod-liveness-probe-period is set to 30
     And Setting engine-image-pod-liveness-probe-failure-threshold is set to 10
-    And Wait for engine image daemonset pods recreated
+    And Wait for engine image daemonset pods recreated and running
     Then All engine image daemonset should have liveness probe settings
     ...    timeout=15
     ...    period=30
     ...    failure_threshold=10
-    And Run command and expect output
-    ...    kubectl -n longhorn-system get pod -l longhorn.io/component=engine-image -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\n"}{end}'
-    ...    0
+    And Run command and not expect output
+    ...    kubectl -n longhorn-system get pod -l longhorn.io/component=engine-image -o jsonpath='{range .items[*]}{.status.containerStatuses[0].restartCount}{"\\n"}{end}' | grep -qv '^0$' && echo "non-zero restart count" || echo "zero restart count"
+    ...    non-zero restart count
 
 Test Engine Image Liveness Probe Invalid Value Rejection
     [Tags]    setting    engine-image
@@ -395,7 +436,7 @@ Test Engine Image Liveness Probe Multiple Engine Images
     When Setting engine-image-pod-liveness-probe-timeout is set to 15
     And Setting engine-image-pod-liveness-probe-period is set to 30
     And Setting engine-image-pod-liveness-probe-failure-threshold is set to 10
-    And Wait for engine image daemonset pods recreated
+    And Wait for engine image daemonset pods recreated and running
     Then All engine image daemonset should have liveness probe settings
     ...    timeout=15
     ...    period=30
@@ -522,3 +563,119 @@ Test Engine Image Liveness Probe Upgrade With Custom Values
     ...    timeout=15
     ...    period=30
     ...    failure_threshold=10
+
+Test Data Engine Cpu Mask Setting
+    [Documentation]    Verify that data-engine-cpu-mask accepts valid CPU specifications and
+    ...                normalizes them to hex bitmask format, and that invalid values are rejected.
+    ...
+    ...                Issue: https://github.com/longhorn/longhorn/issues/13166
+    IF    '${DATA_ENGINE}' == 'v1'
+        Skip    Test only validates on v2 data engine
+    END
+
+    # Below values not verified in v2 instance manager pods 
+    # Because v2 IM may in error state due to CPU mask exceeding available CPUs
+    Given Verify data-engine-cpu-mask 0xff normalizes to {"v2":"0xff"}
+    And Verify data-engine-cpu-mask 0-3 normalizes to {"v2":"0xf"}
+    And Verify data-engine-cpu-mask 1-3,5,7 normalizes to {"v2":"0xae"}
+    And Verify data-engine-cpu-mask (0-7) normalizes to {"v2":"0xff"}
+    And Verify data-engine-cpu-mask (1-3),(5) normalizes to {"v2":"0x2e"}
+
+    Then Set setting data-engine-cpu-mask to abc will fail
+    And Set setting data-engine-cpu-mask to 1-3-5 will fail
+    And Set setting data-engine-cpu-mask to ${SPACE * 3} will fail
+
+    When Verify data-engine-cpu-mask 0 normalizes to {"v2":"0x1"}
+    And Wait for v2 instance manager pods restarted
+    And Wait for longhorn ready
+    And Verify spdk_tgt cpu mask is 0x1 on all v2 instance manager pods
+    When Verify data-engine-cpu-mask 0-1 normalizes to {"v2":"0x3"}
+    And Wait for v2 instance manager pods restarted
+    And Wait for longhorn ready
+    And Verify spdk_tgt cpu mask is 0x3 on all v2 instance manager pods
+
+Test Data Engine Cpu Isolation Enabled Setting
+    [Documentation]    Verify that data-engine-cpu-isolation-enabled is enabled by default for v2 data engine,
+    ...                and host RPS mask steers RX processing away from SPDK reactor cores.
+    ...                Also verify toggling the setting updates host RPS bitmask according to CPU core rules.
+    ...
+    ...                - Issue: https://github.com/longhorn/longhorn/issues/13724
+    IF    '${DATA_ENGINE}' == 'v1'
+        Skip    Test only validates on v2 data engine
+    END
+
+    # Step 1: Verify data-engine-cpu-isolation-enabled is enabled by default
+    Given Setting data-engine-cpu-isolation-enabled should be {"v2":"true"}
+
+    # Step 2: Verify host RPS on all worker nodes steers away from SPDK cores
+    And Verify host rps_cpus isolation on all worker nodes    isolation_enabled=${True}
+
+    # Step 3: Verify invalid values are rejected
+    Then Set setting data-engine-cpu-isolation-enabled to invalid will fail
+    And Set setting data-engine-cpu-isolation-enabled to {"v2":"invalid"} will fail
+
+    # Step 4: Disable CPU isolation and verify host RPS includes all online CPUs
+    When Setting data-engine-cpu-isolation-enabled is set to {"v2":"false"}
+    And Wait for v2 instance manager pods restarted
+    And Wait for longhorn ready
+    Then Verify host rps_cpus isolation on all worker nodes    isolation_enabled=${False}
+
+    # Step 5: Re-enable CPU isolation and verify host RPS steers away from SPDK cores again
+    When Setting data-engine-cpu-isolation-enabled is set to {"v2":"true"}
+    And Wait for v2 instance manager pods restarted
+    And Wait for longhorn ready
+    Then Verify host rps_cpus isolation on all worker nodes    isolation_enabled=${True}
+
+Test Longhorn UI PodDisruptionBudget
+    [Tags]    setting    uninstall    helm
+    [Documentation]    Issue: https://github.com/longhorn/longhorn/issues/13466
+    ...
+    ...                Verify that the longhorn-ui PodDisruptionBudget is created
+    ...                when longhornUI.podDisruptionBudget.enabled is set via the
+    ...                Helm chart, and that it prevents eviction of the longhorn-ui
+    ...                pod when a node is drained.
+    ...
+    ...                This test case is only applicable for helm installation method.
+    ...
+    ...                Test steps:
+    ...                1. Uninstall Longhorn.
+    ...                2. Drain node 0.
+    ...                3. Install Longhorn helm chart with custom settings:
+    ...                   longhornUI.podDisruptionBudget.enabled = true
+    ...                   longhornUI.podDisruptionBudget.minAvailable = 2
+    ...                4. After Longhorn installed, check longhorn-ui pdb exists
+    ...                   with minAvailable = 2.
+    ...                5. Force drain node 1 should fail with error messages
+    ...                   *error when evicting pods*longhorn-ui*
+    ...                6. Uninstall Longhorn, uncordon node 0, then re-install Longhorn
+    ...                   without custom settings to restore the environment.
+    ${LONGHORN_INSTALL_METHOD} =    Get Environment Variable    LONGHORN_INSTALL_METHOD    default=manifest
+    IF    '${LONGHORN_INSTALL_METHOD}' != 'helm'
+        Skip    Test case only applicable for helm installation method
+    END
+
+    Given Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+    And Force drain node 0
+
+    When Install Longhorn
+    ...    custom_cmd=yq -i '.longhornUI.podDisruptionBudget.enabled = true | .longhornUI.podDisruptionBudget.minAvailable = 2' values.yaml
+
+    Then Run command and expect output
+    ...    kubectl get pdb longhorn-ui -n ${LONGHORN_NAMESPACE}
+    ...    longhorn-ui
+    And Run command and expect output
+    ...    kubectl get pdb longhorn-ui -n ${LONGHORN_NAMESPACE} -o jsonpath='{.spec.minAvailable}'
+    ...    2
+
+    And Force drain node 1 and expect failure
+    ...    *error when evicting pods*longhorn-ui*
+
+    And Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+    And Uncordon node 0
+    And Uncordon node 1
+    And Install Longhorn
+    And Wait for longhorn ready

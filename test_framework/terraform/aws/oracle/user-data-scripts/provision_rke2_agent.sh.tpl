@@ -12,6 +12,7 @@ modprobe uio
 modprobe uio_pci_generic
 modprobe vfio_pci
 modprobe nvme-tcp
+modprobe ublk_drv || echo "ublk_drv is not available on $(uname -r), skipping"
 modprobe dm_crypt
 touch /etc/modules-load.d/modules.conf
 cat > /etc/modules-load.d/modules.conf <<EOF
@@ -19,6 +20,7 @@ uio
 uio_pci_generic
 vfio_pci
 nvme-tcp
+ublk_drv
 dm_crypt
 EOF
 
@@ -45,6 +47,9 @@ mkdir -p /etc/rancher/rke2
 cat << EOF > /etc/rancher/rke2/config.yaml
 server: ${rke2_server_url}
 token: ${rke2_cluster_secret}
+kubelet-arg:
+  - cpu-manager-policy=none
+  - reserved-cpus=0
 EOF
 
 systemctl enable rke2-agent.service

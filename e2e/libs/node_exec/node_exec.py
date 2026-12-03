@@ -39,21 +39,28 @@ class NodeExec:
             logging(f"Cleaning up pod {self.node_name}")
             delete_pod(self.node_name)
 
-    def issue_cmd(self, cmd):
+    def issue_cmd(self, cmd, image_name=None):
 
         self.cleanup()
 
-        if self._needs_fio(cmd):
-            if self.operating_system == "windows":
-                image = os.environ.get("WINDOWS_IO_IMAGE", WINDOWS_IO_IMAGE)
-                assert image, "WINDOWS_IO_IMAGE must contain diskspd for Windows I/O tests"
-                self.pod = self.launch_pod(image)
+        try:
+            if image_name is not None:
+                self.pod = self.launch_pod(image_name)
+            elif self._needs_fio(cmd):
+                if self.operating_system == "windows":
+                    image = os.environ.get("WINDOWS_IO_IMAGE", WINDOWS_IO_IMAGE)
+                    assert image, "WINDOWS_IO_IMAGE must contain diskspd for Windows I/O tests"
+                    self.pod = self.launch_pod(image)
+                else:
+                    self.pod = self.launch_pod(FIO_IMAGE)
             else:
-                self.pod = self.launch_pod(FIO_IMAGE)
-        else:
-            self.pod = self.launch_pod()
+                self.pod = self.launch_pod()
 
-        return self.issue_cmd_in_running_pod(cmd)
+            return self.issue_cmd_in_running_pod(cmd)
+        finally:
+            # Don't leave the helper pod behind: it has no controller and
+            # would block a non-forced `kubectl drain` of this node.
+            self.cleanup()
 
     def issue_cmd_in_running_pod(self, cmd):
         logging(f"Issuing command on {self.node_name}: {cmd}")

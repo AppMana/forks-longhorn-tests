@@ -10,6 +10,12 @@ Library             ../libs/keywords/engine_keywords.py
 
 
 *** Keywords ***
+Partition global manager ${pod_name} from API server
+    partition_global_manager_from_api_server    ${pod_name}
+
+Remove global manager API partition
+    cleanup_global_manager_api_partition
+
 Disconnect volume node network of ${workload_kind} ${workload_id} for ${duration} seconds
     [Documentation]    Disconnect network on the node where workload volume is attached.
     ...                Example: Disconnect volume node network of deployment 0 for 100 seconds
@@ -83,3 +89,43 @@ Disconnect network port ${port_number} of ${engine_type} instance manager networ
     ${node_name} =    get_node_by_index    ${node_id}
     ${pod_name} =    get_instance_manager_pod_on_node    ${node_name}    ${engine_type}
     disconnect_pod_network    ${pod_name}    ${duration}    ${port_number}
+
+Limit V1 volume ${volume_id} rebuild traffic from node ${source_node_id} to node ${target_node_id} to ${rate_in_mbit} Mbit
+    ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
+    ${source_node_name} =    get_node_by_index    ${source_node_id}
+    ${target_node_name} =    get_node_by_index    ${target_node_id}
+    ${context} =    limit_v1_replica_rebuild_traffic
+    ...    ${volume_name}
+    ...    ${source_node_name}
+    ...    ${target_node_name}
+    ...    ${rate_in_mbit}
+    RETURN    ${context}
+
+Manipulate pod egress traffic
+    [Documentation]    Run the given shell command (e.g. iptables rules) in the network namespace of the pod.
+    ...                The keyword blocks until the command finishes and fails if the command fails.
+    [Arguments]    ${pod_name}    ${command}
+    manipulate_pod_egress    ${pod_name}    ${command}
+
+Remove V1 replica rebuild traffic limit
+    [Arguments]    ${context}
+    cleanup_v1_replica_rebuild_traffic    ${context}
+
+Wait for FileSend connection
+    [Arguments]    ${context}
+    ${connection} =    find_file_send_connection    ${context}
+    RETURN    ${connection}
+
+Drop replies to FileSend connection for ${duration} seconds
+    [Arguments]    ${connection}
+    drop_file_send_connection_replies    ${connection}    ${duration}
+
+FileSend connection should remain established
+    [Arguments]    ${connection}
+    assert_file_send_connection_established    ${connection}
+
+Inject NFS backup target latency ${latency_ms} ms toward ${nfs_ip}
+    apply_nfs_backup_target_latency    ${nfs_ip}    ${latency_ms}
+
+Cleanup NFS backup target latency toward ${nfs_ip}
+    remove_nfs_backup_target_latency    ${nfs_ip}

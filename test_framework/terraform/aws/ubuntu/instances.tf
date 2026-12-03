@@ -22,6 +22,10 @@ resource "aws_instance" "lh_aws_instance_controlplane" {
     volume_size = var.block_device_size_controlplane
   }
 
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
+
   key_name = aws_key_pair.lh_aws_pair_key.key_name
 
   user_data = var.k8s_distro_name == "k3s" ? data.template_file.provision_k3s_server.rendered : data.template_file.provision_rke2_server.rendered
@@ -59,7 +63,11 @@ resource "aws_instance" "lh_aws_instance_worker" {
     delete_on_termination = true
     volume_size = var.block_device_size_worker
   } 
-    
+
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
+
   key_name = aws_key_pair.lh_aws_pair_key.key_name
   
   user_data = var.k8s_distro_name == "k3s" ? data.template_file.provision_k3s_agent.rendered : data.template_file.provision_rke2_agent.rendered
@@ -130,7 +138,7 @@ resource "null_resource" "rsync_kubeconfig_file" {
     inline = [
       "cloud-init status --wait",
       "if [ \"`cloud-init status | grep error`\" ]; then sudo cat /var/log/cloud-init-output.log; fi",
-      "until([ -f /etc/rancher/k3s/k3s.yaml ] && [ `sudo /usr/local/bin/kubectl get node -o jsonpath='{.items[*].status.conditions}'  | jq '.[] | select(.type  == \"Ready\").status' | grep -ci true` -eq $((${var.lh_aws_instance_count_controlplane} + ${var.lh_aws_instance_count_worker})) ]); do echo \"waiting for k3s cluster nodes to be running\"; sleep 2; done"
+      "RETRY=0; MAX_RETRY=450; until([ -f /etc/rancher/k3s/k3s.yaml ] && sudo /usr/local/bin/kubectl get nodes >/dev/null 2>&1); do echo \"waiting for k3s cluster nodes to be running\"; sleep 2; if [ $RETRY -eq $MAX_RETRY ]; then echo \"cluster nodes initialization timeout ...\"; exit 1; fi; RETRY=$((RETRY+1)); done"
     ]
 
 

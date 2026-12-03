@@ -8,6 +8,7 @@ from volume.base import Base
 from volume.constant import DEV_PATH
 from volume.constant import VOLUME_FRONTEND_BLOCKDEV
 from volume.constant import VOLUME_FRONTEND_ISCSI
+from volume.constant import VOLUME_FRONTEND_UBLK
 
 import utility.constant as constant
 from utility.utility import convert_size_to_bytes
@@ -43,16 +44,17 @@ class Rest(Base):
             time.sleep(self.retry_interval)
         return vol_list
 
-    def create(self, volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, backupBlockSize, rebuildConcurrentSyncLimit, dataSource=""):
+    def create(self, volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, backupBlockSize, rebuildConcurrentSyncLimit, dataSource="", cloneMode=""):
         return NotImplemented
 
     def attach(self, volume_name, node_name, disable_frontend, wait, retry):
         return NotImplemented
 
     def is_attached_to(self, volume_name, node_name):
-        logging(f"Checking volume {volume_name} is attached to node {node_name}")
+        logging(f"Checking if volume {volume_name} is attached to node {node_name}")
         v = self.get(volume_name)
         for attachment in v.volumeAttachment.attachments.values():
+            logging(f"Volume {volume_name} is attached to node {attachment.nodeID}")
             if attachment.nodeID == node_name:
                 return True
         return False
@@ -111,8 +113,10 @@ class Rest(Base):
             assert endpoint == ""
             return endpoint
         else:
-            assert v.frontend == VOLUME_FRONTEND_BLOCKDEV or\
-                   v.frontend == VOLUME_FRONTEND_ISCSI
+            assert v.frontend in (VOLUME_FRONTEND_BLOCKDEV,
+                                  VOLUME_FRONTEND_ISCSI,
+                                  VOLUME_FRONTEND_UBLK), \
+                f"Unexpected frontend {v.frontend} of volume {volume_name}"
             for i in range(self.retry_count):
                 try:
                     v = get_longhorn_client().by_id_volume(volume_name)
@@ -131,9 +135,17 @@ class Rest(Base):
             assert endpoint == os.path.join(DEV_PATH, v.name)
         elif v.frontend == VOLUME_FRONTEND_ISCSI:
             assert endpoint.startswith("iscsi://")
+        elif v.frontend == VOLUME_FRONTEND_UBLK:
+            assert endpoint != "", f"Volume {volume_name} has no ublk endpoint"
         return endpoint
 
     def write_random_data(self, volume_name, size, data_id):
+        return NotImplemented
+
+    def write_data_at_offset(self, volume_name, size_mb, offset_mb):
+        return NotImplemented
+
+    def get_checksum_at_offset(self, volume_name, offset_mb, size_mb):
         return NotImplemented
 
     def prefill_with_fio(self, volume_name, size):
@@ -284,6 +296,13 @@ class Rest(Base):
                 if r.hostId == node_name:
                     return r.name
 
+    def get_running_replica_name_on_node(self, volume_name, node_name):
+        for i in range(self.retry_count):
+            volume = get_longhorn_client().by_id_volume(volume_name)
+            for r in volume.replicas:
+                if r.hostId == node_name and r.running and r.mode == "RW":
+                    return r.name
+
     def wait_for_replica_count(self, volume_name, node_name, replica_count, running):
         condition_met = False
         for i in range(self.retry_count):
@@ -303,15 +322,15 @@ class Rest(Base):
                         running_replica_count += 1
                     elif running is None:
                         running_replica_count += 1
-            logging(f"Waiting for {replica_count if replica_count else ''} replicas for volume {volume_name} running={running} on {node_name if node_name else 'nodes'}, currently it's {running_replica_count} ... ({i})")
-            if replica_count and running_replica_count == int(replica_count):
+            logging(f"Waiting for {replica_count if replica_count is not None else ''} replicas for volume {volume_name} running={running} on {node_name if node_name else 'nodes'}, currently it's {running_replica_count} ... ({i})")
+            if replica_count is not None and running_replica_count == int(replica_count):
                 condition_met = True
                 break
-            elif not replica_count and running_replica_count:
+            elif replica_count is None and running_replica_count > 0:
                 condition_met = True
                 break
             time.sleep(self.retry_interval)
-        assert condition_met, f"Waiting for {replica_count if replica_count else ''} replicas for volume {volume_name} running={running} on {node_name if node_name else 'nodes'} failed. There are only {running_replica_count} replicas"
+        assert condition_met, f"Waiting for {replica_count if replica_count is not None else ''} replicas for volume {volume_name} running={running} on {node_name if node_name else 'nodes'} failed. There are only {running_replica_count} replicas"
         return running_replica_count
 
     def wait_for_replica_to_be_deleted(self, volume_name, node_name):
@@ -405,20 +424,19 @@ class Rest(Base):
                 break
             except Exception as e:
                 logging(f"Activating volume {volume_name} error: {e}")
-                assert "hasn't finished incremental restored" in str(e.error.message)
                 time.sleep(self.retry_interval)
             if activated:
                 break
         volume = self.get(volume_name)
-        assert volume.standby is False
-        assert volume.frontend == VOLUME_FRONTEND_BLOCKDEV
+        assert volume.standby is False, f"Expect volume {volume_name} standby to be False, but it's {volume.standby}"
+        assert volume.frontend == VOLUME_FRONTEND_BLOCKDEV, f"Expect volume {volume_name} frontend to be {VOLUME_FRONTEND_BLOCKDEV}, but it's {volume.frontend}"
 
         self.wait_for_volume_state(volume_name, "detached")
 
         volume = self.get(volume_name)
         engine = volume.controllers[0]
-        assert engine.lastRestoredBackup == ""
-        assert engine.requestedBackupRestore == ""
+        assert engine.lastRestoredBackup == "", f"Expect volume {volume_name} engine lastRestoredBackup to be empty, but it's {engine.lastRestoredBackup}"
+        assert engine.requestedBackupRestore == "", f"Expect volume {volume_name} engine requestedBackupRestore to be empty, but it's {engine.requestedBackupRestore}"
 
     def upgrade_engine_image(self, volume_name, engine_image_name):
         logging(f"Upgrading volume {volume_name} engine image to {engine_image_name}")

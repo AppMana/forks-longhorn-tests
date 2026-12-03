@@ -12,7 +12,7 @@ fi
 TERRAFORM_PIDS=( `ps aux | grep -i terraform | grep -v grep | awk '{printf("%s ",$1)}'` )
 if [[ -n ${TERRAFORM_PIDS[@]} ]] ; then
 	for PID in "${TERRAFORM_PIDS[@]}"; do
-		kill "${TERRAFORM_PIDS}"
+		kill "${PID}" || true
 	done
 fi
 

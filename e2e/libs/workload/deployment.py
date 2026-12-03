@@ -15,8 +15,8 @@ from persistentvolumeclaim import PersistentVolumeClaim
 from workload.constant import IMAGE_WINDOWS_SERVER
 
 
-def create_deployment(name, claim_name, replicaset=1, enable_pvc_io_and_liveness_probe=False, block_volume=False, args=None, node_selector=None, operating_system="linux"):
-    filepath = "./templates/workload/deployment.yaml"
+def create_deployment(name, claim_name, replicaset=1, enable_pvc_io_and_liveness_probe=False, block_volume=False, args=None, node_selector=None, tolerations=None, wait=True, operating_system="linux"):
+    filepath = f"./templates/workload/deployment.yaml"
     with open(filepath, 'r') as f:
         namespace = 'default'
         manifest_dict = yaml.safe_load(f)
@@ -42,6 +42,10 @@ def create_deployment(name, claim_name, replicaset=1, enable_pvc_io_and_liveness
         # set nodeSelector if provided
         if node_selector:
             manifest_dict['spec']['template']['spec']['nodeSelector'] = node_selector
+
+        # set tolerations if provided
+        if tolerations:
+            manifest_dict['spec']['template']['spec']['tolerations'] = tolerations
 
         if operating_system == "windows":
             pod_spec = manifest_dict['spec']['template']['spec']
@@ -130,7 +134,8 @@ def create_deployment(name, claim_name, replicaset=1, enable_pvc_io_and_liveness
         deployment_name = deployment.metadata.name
         replicas = deployment.spec.replicas
 
-        wait_for_deployment_replicas_ready(deployment_name, replicas)
+        if wait:
+            wait_for_deployment_replicas_ready(deployment_name, replicas)
 
 def wait_for_deployment_replicas_ready(deployment_name, expected_ready_count, namespace='default'):
     api = client.AppsV1Api()

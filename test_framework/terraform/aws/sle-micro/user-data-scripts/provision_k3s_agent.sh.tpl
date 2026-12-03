@@ -6,6 +6,7 @@ sudo modprobe uio
 sudo modprobe uio_pci_generic
 sudo modprobe vfio_pci
 sudo modprobe nvme-tcp
+sudo modprobe ublk_drv || echo "ublk_drv is not available on $(uname -r), skipping"
 sudo modprobe dm_crypt
 sudo touch /etc/modules-load.d/modules.conf
 sudo sh -c "cat > /etc/modules-load.d/modules.conf <<EOF
@@ -13,6 +14,7 @@ uio
 uio_pci_generic
 vfio_pci
 nvme-tcp
+ublk_drv
 dm_crypt
 EOF"
 
@@ -39,7 +41,17 @@ if [[ "${extra_block_device}" != true ]]; then
   fi
 fi
 
-curl -sfL https://get.k3s.io | sudo INSTALL_K3S_EXEC="agent --token ${k3s_cluster_secret}" K3S_URL="${k3s_server_url}" INSTALL_K3S_VERSION="${k3s_version}" sh -
+mkdir -p /etc/rancher/k3s
+
+cat <<EOF >> /etc/rancher/k3s/config.yaml
+server: ${k3s_server_url}
+token: ${k3s_cluster_secret}
+kubelet-arg:
+  - cpu-manager-policy=none
+  - reserved-cpus=0
+EOF
+
+curl -sfL https://get.k3s.io | sudo INSTALL_K3S_EXEC="agent" INSTALL_K3S_VERSION="${k3s_version}" sh -
 sudo systemctl start k3s-agent
 
 if [[ -n "${custom_ssh_public_key}" ]]; then

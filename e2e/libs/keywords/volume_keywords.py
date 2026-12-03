@@ -15,6 +15,7 @@ import utility.constant as constant
 from utility.utility import logging
 from utility.utility import get_retry_count_and_interval
 from utility.utility import convert_size_to_bytes
+from utility.utility import pod_exec
 
 from volume import Volume
 from volume.rest import Rest as VolumeRest
@@ -31,16 +32,42 @@ class volume_keywords:
         self.replica = Replica()
         self.retry_count, self.retry_interval = get_retry_count_and_interval()
 
+    def get_volume_mount_path(self, volume_name):
+        return self.volume.get_mount_path(volume_name)
+
+    def format_volume_filesystem(self, volume_name, node_name):
+        self.volume.format_filesystem(volume_name, node_name)
+
+    def mount_volume(self, volume_name, node_name):
+        self.volume.mount(volume_name, node_name)
+
+    def unmount_volume(self, volume_name, node_name,
+                       require_mounted: bool = True,
+                       remove_directory: bool = False):
+        self.volume.unmount(volume_name, node_name, require_mounted,
+                            remove_directory)
+
+    def write_volume_filesystem_data(self, volume_name, node_name):
+        return self.volume.write_filesystem_data(volume_name, node_name)
+
+    def get_volume_filesystem_checksum(self, volume_name, node_name):
+        return self.volume.get_filesystem_checksum(volume_name, node_name)
+
     def cleanup_volumes(self):
         volumes = self.volume.list(label_selector=f"{LABEL_TEST}={LABEL_TEST_VALUE}")
 
         logging(f'Cleaning up {len(volumes)} volumes')
-        for volume in volumes:
+        # Delete clone volumes (spec.dataSource is set) before source volumes to
+        # avoid the webhook blocking source deletion while linked-clone children exist.
+        clone_volumes = [v for v in volumes if v.get('spec', {}).get('dataSource', '')]
+        source_volumes = [v for v in volumes if not v.get('spec', {}).get('dataSource', '')]
+        for volume in clone_volumes + source_volumes:
             self.delete_volume(volume['metadata']['name'])
 
-    def create_volume(self, volume_name, size="2Gi", numberOfReplicas=3, frontend="blockdev", migratable=False, dataLocality="disabled", accessMode="RWO", dataEngine="v1", backingImage="", Standby=False, fromBackup="", encrypted=False, nodeSelector=[], diskSelector=[], backupBlockSize="2Mi", rebuildConcurrentSyncLimit=0, snapshotMaxCount=0, replicaAutoBalance="ignored", dataSource="", retry=True):
+    def create_volume(self, volume_name, size="2Gi", numberOfReplicas=3, frontend="blockdev", migratable=False, dataLocality="disabled", accessMode="RWO", dataEngine="v1", backingImage="", Standby=False, fromBackup="", encrypted=False, nodeSelector=[], diskSelector=[], backupBlockSize="2Mi", rebuildConcurrentSyncLimit=0, snapshotMaxCount=0, replicaAutoBalance="ignored", dataSource="", cloneMode="", retry=True, dataLayout=None):
         logging(f'Creating volume {volume_name}')
-        self.volume.create(volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, nodeSelector, diskSelector, backupBlockSize, rebuildConcurrentSyncLimit, snapshotMaxCount, replicaAutoBalance, dataSource, retry)
+        self.volume.create(volume_name, size, numberOfReplicas, frontend, migratable, dataLocality, accessMode, dataEngine, backingImage, Standby, fromBackup, encrypted, nodeSelector, diskSelector, backupBlockSize, rebuildConcurrentSyncLimit, snapshotMaxCount, replicaAutoBalance, dataSource, cloneMode, retry, dataLayout=dataLayout)
+
 
     def delete_volume(self, volume_name, wait=True):
         logging(f'Deleting volume {volume_name}')
@@ -156,9 +183,17 @@ class volume_keywords:
         logging(f'Writing {size_in_mb} MB random data to volume {volume_name}')
         return self.volume.write_random_data(volume_name, size_in_mb, data_id)
 
-    def keep_writing_data(self, volume_name):
-        logging(f'Keep writing data to volume {volume_name}')
-        self.volume.keep_writing_data(volume_name)
+    def write_volume_data_at_offset(self, volume_name, offset_mb, size_mb):
+        logging(f'Writing {size_mb} MB random data to volume {volume_name} at offset {offset_mb} MB')
+        return self.volume.write_data_at_offset(volume_name, int(size_mb), int(offset_mb))
+
+    def get_volume_checksum_at_offset(self, volume_name, offset_mb, size_mb):
+        logging(f'Getting checksum of {size_mb} MB region of volume {volume_name} at offset {offset_mb} MB')
+        return self.volume.get_checksum_at_offset(volume_name, int(offset_mb), int(size_mb))
+
+    def keep_writing_data(self, volume_name, size="256Mi"):
+        logging(f'Keep writing data to volume {volume_name} with size {size}')
+        self.volume.keep_writing_data(volume_name, size)
 
     def write_volume_scattered_data_with_fio(self, volume_name, size, bs, ratio):
         logging(f'Writing scattered data to volume {volume_name} with fio (size={size}, bs={bs}, ratio={ratio})')
@@ -324,14 +359,27 @@ class volume_keywords:
     def get_replica_name_on_node(self, volume_name, node_name):
         return self.volume.get_replica_name_on_node(volume_name, node_name)
 
+    def get_running_replica_name_on_node(self, volume_name, node_name):
+        return self.volume.get_running_replica_name_on_node(volume_name, node_name)
+
     def check_volume_replica_reused_on_node(self, volume_name, node_name, original_replica_name):
         for i in range(self.retry_count):
             logging(f"Checking volume {volume_name} replica on node {node_name} is reused ... ({i})")
-            replica_name = self.get_replica_name_on_node(volume_name, node_name)
+            replica_name = self.get_running_replica_name_on_node(volume_name, node_name)
             if replica_name == original_replica_name:
                 return
             time.sleep(self.retry_interval)
         assert False, f"Failed to reuse volume {volume_name} replica on node {node_name}. Original replica name: {original_replica_name}, current replica name: {replica_name}"
+
+    def check_volume_replica_not_reused_on_node(self, volume_name, node_name, original_replica_name):
+        for i in range(self.retry_count):
+            replica_name = self.get_running_replica_name_on_node(volume_name, node_name)
+            logging(f"Checking volume {volume_name} replica on node {node_name} is not reused ... ({i}). "
+                    f"Original replica name: {original_replica_name}, current replica name: {replica_name}")
+            if replica_name != original_replica_name:
+                return
+            time.sleep(self.retry_interval)
+        assert replica_name != original_replica_name, f"Volume {volume_name} replica {original_replica_name} on node {node_name} was unexpectedly reused"
 
     def wait_for_replica_count(self, volume_name, node_name=None, replica_count=None, running=True):
         return self.volume.wait_for_replica_count(volume_name, node_name, replica_count, running)
@@ -360,6 +408,34 @@ class volume_keywords:
         logging(f'Waiting for volume {volume_name} to be healthy')
         self.volume.wait_for_volume_healthy(volume_name)
 
+    def wait_for_all_replicas_healthy_at(self, volume_name):
+        """Wait until every active, non-failed, scheduled replica has healthyAt set.
+
+        This is a stronger guarantee than wait_for_volume_healthy: robustness can
+        flip to 'healthy' with a stale snapshot of the engine state (before a
+        deletion propagates), leaving newly-created replacement replicas without
+        healthyAt.  The linked-clone scheduler requires healthyAt != '' on source
+        replicas, so we must confirm this before creating a linked clone.
+        """
+        for i in range(self.retry_count):
+            try:
+                replicas = self.replica.get(volume_name, "")
+                candidates = [
+                    r for r in replicas
+                    if r['spec'].get('nodeID', '') != ''
+                    and r['spec'].get('failedAt', '') == ''
+                    and r['spec'].get('active', True)
+                ]
+                if candidates and all(r['spec'].get('healthyAt', '') != '' for r in candidates):
+                    logging(f"All {len(candidates)} replicas of {volume_name} have healthyAt set")
+                    return
+                logging(f"Waiting for all replicas of {volume_name} to have healthyAt set ({i}): "
+                        f"{[(r['metadata']['name'], r['spec'].get('healthyAt', '')) for r in candidates]}")
+            except Exception as e:
+                logging(f"Error checking replicas of {volume_name}: {e}")
+            time.sleep(self.retry_interval)
+        raise AssertionError(f"Timed out waiting for all replicas of {volume_name} to have healthyAt set")
+
     def wait_for_volume_attaching(self, volume_name):
         logging(f'Waiting for volume {volume_name} to be in attaching')
         self.volume.wait_for_volume_attaching(volume_name)
@@ -372,8 +448,19 @@ class volume_keywords:
         logging(f'Waiting for volume {volume_name} to be in faulted')
         self.volume.wait_for_volume_faulted(volume_name)
 
+    def assert_volume_not_faulted(self, volume_name):
+        # status is not populated yet right after the volume is created.
+        volume = self.volume.get(volume_name)
+        robustness = volume.get('status', {}).get('robustness', '')
+        logging(f"Checking volume {volume_name} is not faulted: robustness={robustness}")
+        assert robustness != "faulted", f"Expected volume {volume_name} to stay non-faulted, got {volume}"
+
     def wait_for_volume_condition(self, volume_name, condition_name, condition_status, reason=""):
         self.volume.wait_for_volume_condition(volume_name, condition_name, condition_status, reason)
+
+    def wait_for_volume_clone_status(self, volume_name, desired_state):
+        logging(f'Waiting for volume {volume_name} clone status to be {desired_state}')
+        self.volume.wait_for_volume_clone_status(volume_name, desired_state)
 
     def wait_for_volume_clone_status_completed(self, volume_name):
         logging(f'Waiting for volume {volume_name} clone status to be copy-completed-awaiting-healthy')
@@ -402,11 +489,20 @@ class volume_keywords:
     def validate_volume_replicas_anti_affinity(self, volume_name):
         self.volume.validate_volume_replicas_anti_affinity(volume_name)
 
+    def wait_for_volume_replicas_in_topology_domain(self, volume_name, topology_key, domain_value):
+        self.volume.wait_for_volume_replicas_in_topology_domain(volume_name, topology_key, domain_value)
+
+    def get_volume_topology_requirement(self, volume_name):
+        return self.volume.get_topology_requirement(volume_name)
+
     def wait_for_volume_degraded(self, volume_name):
         self.volume.wait_for_volume_degraded(volume_name)
 
     def wait_for_volume_unknown(self, volume_name):
         self.volume.wait_for_volume_unknown(volume_name)
+
+    def wait_for_volume_robustness_not(self, volume_name, not_desired_state):
+        self.volume.wait_for_volume_robustness_not(volume_name, not_desired_state)
 
     def wait_for_volume_deleted(self, volume_name):
         self.volume.wait_for_volume_deleted(volume_name)
@@ -417,8 +513,8 @@ class volume_keywords:
     def activate_dr_volume(self, volume_name):
         self.volume.activate(volume_name)
 
-    def create_persistentvolume_for_volume(self, volume_name, retry=True, volumeMode="Filesystem", fsType="ext4", sc_name="longhorn", node_stage_secret_name=None, node_stage_secret_namespace="longhorn-system"):
-        self.volume.create_persistentvolume(volume_name, retry, volumeMode, fsType, sc_name, node_stage_secret_name, node_stage_secret_namespace)
+    def create_persistentvolume_for_volume(self, volume_name, retry=True, volumeMode="Filesystem", fsType="ext4", sc_name="longhorn", node_stage_secret_name=None, node_stage_secret_namespace="longhorn-system", node_publish_secret_name=None, node_publish_secret_namespace="longhorn-system"):
+        self.volume.create_persistentvolume(volume_name, retry, volumeMode, fsType, sc_name, node_stage_secret_name, node_stage_secret_namespace, node_publish_secret_name, node_publish_secret_namespace)
 
     def create_persistentvolumeclaim_for_volume(self, volume_name, volumeMode="Filesystem", retry=True, sc_name="longhorn"):
         self.volume.create_persistentvolumeclaim(volume_name, volumeMode, retry, sc_name=sc_name)
@@ -435,10 +531,14 @@ class volume_keywords:
         replica_names_str = self.volume.get_annotation_value(volume_name, ANNOT_REPLICA_NAMES)
         expected_replica_names = sorted(replica_names_str.split(","))
 
-        replica_list = self.replica.get(volume_name, node_name="")
-        actual_replica_names = [replica['metadata']['name'] for replica in replica_list]
-        actual_replica_names = sorted(actual_replica_names)
-
+        actual_replica_names = []
+        for i in range(self.retry_count):
+            replica_list = self.replica.get(volume_name, node_name="")
+            actual_replica_names = sorted([replica['metadata']['name'] for replica in replica_list])
+            logging(f"Checking volume {volume_name} replica names recorded ... ({i})")
+            if actual_replica_names == expected_replica_names:
+                return
+            time.sleep(self.retry_interval)
         assert actual_replica_names == expected_replica_names, \
             f"The volume should reuse the failed replica to rebuild instead of creating a new one.\n" \
             f"Volume {volume_name} replica names mismatched:\n" \
@@ -459,6 +559,10 @@ class volume_keywords:
 
     def validate_volume_setting(self, volume_name, setting_name, value):
         return self.volume.validate_volume_setting(volume_name, setting_name, value)
+
+    def wait_for_volume_setting(self, volume_name, setting_name, value):
+        logging(f'Waiting for volume {volume_name} setting {setting_name} to be {value!r}')
+        return self.volume.wait_for_volume_setting(volume_name, setting_name, value)
 
     def get_volume_size(self, volume_name):
         volume = self.volume.get(volume_name)
@@ -537,3 +641,30 @@ class volume_keywords:
 
     def wait_for_volume_status(self, volume_name, status_name, status_value):
         self.volume.wait_for_volume_status(volume_name, status_name, status_value)
+
+    def get_nvme_queue_count_of_volume(self, volume_name):
+        im_pod = self.get_volume_instance_manager(volume_name)
+        cmd = (f"for ctrl in /sys/class/nvme/nvme*/; do "
+               f"grep -q '{volume_name}' \"$ctrl/subsysnqn\" 2>/dev/null && "
+               f"cat \"$ctrl/queue_count\" && break; done")
+        result = pod_exec(im_pod, constant.LONGHORN_NAMESPACE, cmd)
+        result = result.strip()
+        assert result, f"Failed to find NVMe queue_count for volume {volume_name} in pod {im_pod}"
+        return int(result)
+
+    def wait_for_nvme_queue_count(self, volume_name, expected_count):
+        expected_count = int(expected_count)
+        for i in range(self.retry_count):
+            logging(f"Waiting for NVMe queue count of volume {volume_name} to be {expected_count} ... ({i})")
+            time.sleep(self.retry_interval)
+            try:
+                count = self.get_nvme_queue_count_of_volume(volume_name)
+                if count == expected_count:
+                    return
+                logging(f"Current NVMe queue count: {count}, expected: {expected_count}")
+            except Exception as e:
+                logging(f"Error getting NVMe queue count: {e}")
+        assert False, f"NVMe queue count of volume {volume_name} did not reach {expected_count}"
+
+    def enable_volume_frontend(self, volume_name):
+        self.volume.enable_volume_frontend(volume_name)

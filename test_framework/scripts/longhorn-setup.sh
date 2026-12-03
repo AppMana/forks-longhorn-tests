@@ -5,6 +5,7 @@ set -x
 source pipelines/utilities/kubeconfig.sh
 source pipelines/utilities/kubectl_retry.sh
 source pipelines/utilities/install_csi_snapshotter.sh
+source pipelines/utilities/install_cni.sh
 source pipelines/utilities/create_aws_secret.sh
 source pipelines/utilities/create_registry_secret.sh
 source pipelines/utilities/install_backupstores.sh
@@ -18,6 +19,14 @@ source pipelines/utilities/longhornctl.sh
 
 
 LONGHORN_INSTALL_METHOD="manifest"
+
+# the airgap registry created by terraform in the cluster's VPC overrides the registry passed in by Jenkins
+if [[ -f "${TF_VAR_tf_workspace}/registry_url" ]]; then
+  REGISTRY_URL="$(cat "${TF_VAR_tf_workspace}/registry_url")"
+  REGISTRY_USERNAME="$(cat "${TF_VAR_tf_workspace}/registry_username")"
+  REGISTRY_PASSWORD="$(cat "${TF_VAR_tf_workspace}/registry_password")"
+  export REGISTRY_URL REGISTRY_USERNAME REGISTRY_PASSWORD
+fi
 
 
 create_admin_service_account(){
@@ -45,9 +54,10 @@ enable_mtls(){
 }
 
 
+
 main(){
   set_kubeconfig
-  kubectl get pods -A | grep -E 'calico|cilium|flannel|canal'
+  setup_cni || return 1
 
   if [[ "$LONGHORN_TEST_CLOUDPROVIDER" == "harvester" ]]; then
     apply_kubectl_retry

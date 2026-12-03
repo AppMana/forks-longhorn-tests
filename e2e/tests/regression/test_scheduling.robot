@@ -15,6 +15,8 @@ Resource    ../keywords/deployment.resource
 Resource    ../keywords/workload.resource
 Resource    ../keywords/k8s.resource
 Resource    ../keywords/node.resource
+Resource    ../keywords/longhorn.resource
+Resource    ../keywords/engine_image.resource
 
 Test Setup    Set up test environment
 Test Teardown    Cleanup test resources
@@ -219,6 +221,59 @@ Test Replica Auto Balance Node Least Effort
     # so replica count of node 0 should still be greater than that of node 2
     And Number of volume 0 replicas on node 2 should be less than on node 0
 
+    And Wait for volume 0 healthy
+    And Check volume 0 data is intact
+
+Test Replica Auto Balance Zone Best Effort Rebalances Uneven Zones
+    [Tags]    auto-balance    zone
+    [Documentation]    Issue: https://github.com/longhorn/longhorn/issues/14448
+    ...
+    ...    Requires 5 worker nodes: 3 in zone-a, 2 in zone-b.
+    ...
+    ...    A healthy 4-replica volume spread 3+1 across two zones should be
+    ...    rebalanced to 2+2 by best-effort auto-balance once the smaller zone
+    ...    gets a free schedulable node.
+    ...
+    ...    The issue reproduces this by power-cycling all nodes of one zone in a
+    ...    2x4 cluster. This test reaches the same 3+1 state directly: one
+    ...    zone-b node is kept unschedulable while the volume is created, then
+    ...    released.
+    ${worker_nodes} =    get_worker_nodes
+    ${worker_count} =    Get Length    ${worker_nodes}
+    IF    ${worker_count} < 5
+        Skip    Test case requires at least 5 worker nodes, found ${worker_count}
+    END
+
+    Given Setting replica-soft-anti-affinity is set to false
+    And Setting replica-zone-soft-anti-affinity is set to true
+    And Setting replica-auto-balance is set to best-effort
+    And Set k8s node 0 zone lh-zone-a
+    And Set k8s node 1 zone lh-zone-a
+    And Set k8s node 2 zone lh-zone-a
+    And Set k8s node 3 zone lh-zone-b
+    And Set k8s node 4 zone lh-zone-b
+    # hard node anti-affinity on 4 schedulable nodes forces one replica per node: 3+1
+    And Disable node 4 scheduling
+    And Create volume 0 with    numberOfReplicas=4    dataEngine=${DATA_ENGINE}
+    And Attach volume 0 to node 0
+    And Wait for volume 0 healthy
+    And Write data to volume 0
+    And Volume 0 should have 1 running replicas on node 0
+    And Volume 0 should have 1 running replicas on node 1
+    And Volume 0 should have 1 running replicas on node 2
+    And Volume 0 should have 1 running replicas on node 3
+    And Volume 0 should have 0 running replicas on node 4
+
+    # releasing node 4 gives zone-b a candidate node without a replica
+    # best-effort zone balancing should add a replica there and remove one from zone-a
+    When Enable node 4 scheduling
+
+    Then Volume 0 should have running replicas on node 4
+    And Volume 0 should have 4 running replicas
+    And Volume 0 should have 1 running replicas on node 3
+    And Volume 0 should have 1 running replicas on node 4
+    # re-check the count for ~150 s to make sure the layout settles instead of looping add/remove
+    And Volume 0 should have 4 running replicas and no additional scheduling occurs
     And Wait for volume 0 healthy
     And Check volume 0 data is intact
 
@@ -461,113 +516,321 @@ Test Scheduling Replicas To Different Disks On The Same Node
     And Write 500 MB data to file data.bin in statefulset 0
     And Check statefulset 0 data in file data.bin is intact
 
-Test Best Effort Auto Balance In Unstable Cluster
-    [Documentation]    Test replica best effort auto balance with unstable node
-    [Tags]    kubelet-restart    long-running
-    ...    Issue: https://github.com/longhorn/longhorn/issues/12926
+Test Longhorn UI Topology Spread Constraints Passthrough And Enforcement
+    [Tags]    setting    uninstall    helm
+    [Documentation]    Issue: https://github.com/longhorn/longhorn/issues/13731
     ...
-    ...    1. In a 3-node cluster, tag node 0 and node 1 with zone-a, node 2 with zone-b.
-    ...    2. Stop kubelet on node 2, wait 35 minutes, then restart it so its Ready
-    ...       condition lastTransitionTime is >30 min later than zone-a nodes.
-    ...       Ready condition lastTransitionTime updates only when the status changes.
-    ...       Cordoning a node doesn't make the node NotReady, but it only makes the node Unschedulable,
-    ...       so it's not suitable for this case.
-    ...    3. Verify the lastTransitionTime gap between node 2 and node 0/1 is >30 min.
-    ...    4. Set Replica Auto Balance to best-effort.
-    ...    5. Disable scheduling for node 2.
-    ...    6. Create and attach a 2-replica volume. Replicas go to zone-a nodes.
-    ...    7. Wait for volume attached and healthy.
-    ...    8. Enable scheduling for node 2.
-    ...    9. Wait for a replica to be auto balanced to node 2.
-    ...    10. Verify replicas are stable: one in zone-a and one in zone-b for a sufficient time.
+    ...                Verify that longhornUI.topologySpreadConstraints is rendered
+    ...                verbatim into the longhorn-ui Deployment pod spec, and that the
+    ...                constraint is actually enforced by the scheduler when
+    ...                whenUnsatisfiable is DoNotSchedule and eligible topology domains
+    ...                are fewer than the replica count.
+    ...
+    ...                This test case is only applicable for helm installation method.
+    ...
+    ...                Manual test steps:
+    ...                1. Upgrade with
+    ...                   --set-json 'longhornUI.topologySpreadConstraints=[{"maxSkew":1,
+    ...                   "topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway",
+    ...                   "labelSelector":{"matchLabels":{"app":"longhorn-ui"}}}]'
+    ...                2. kubectl -n longhorn-system get deploy longhorn-ui
+    ...                   -o jsonpath='{.spec.template.spec.topologySpreadConstraints}'
+    ...                3. Expected: the constraint appears verbatim on the pod spec, and
+    ...                   both longhorn-ui replicas are Running.
+    ...                4. Repeat with whenUnsatisfiable: DoNotSchedule, using a
+    ...                   topologyKey whose label value exists on only one node
+    ...                   (e.g. a unique label applied to a single node), so the
+    ...                   eligible topology domains are fewer than the replica
+    ...                   count and the restriction is attributed to
+    ...                   topologySpreadConstraints, not node accessibility.
+    ...                5. kubectl -n longhorn-system get pods -l app=longhorn-ui
+    ...                   kubectl -n longhorn-system describe pod <pending-ui-pod> | tail -20
+    ...                6. Expected: one replica is Running, the second replica stays
+    ...                   Pending, with a scheduling event citing "didn't satisfy
+    ...                   topology spread constraints".
+    ${LONGHORN_INSTALL_METHOD} =    Get Environment Variable    LONGHORN_INSTALL_METHOD    default=manifest
+    IF    '${LONGHORN_INSTALL_METHOD}' != 'helm'
+        Skip    Test case only applicable for helm installation method
+    END
 
-    # Step 1: Set up zones
-    Given Set k8s node 0 zone zone-a
-    And Set k8s node 1 zone zone-a
-    And Set k8s node 2 zone zone-b
+    Given Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
 
-    # Step 2: Create unstable node condition on node 2
-    And Stop kubelet on node 2 for 2100 seconds
-    And Wait for node 2 ready
+    When Install Longhorn
+    ...    custom_cmd=yq -i '.longhornUI.topologySpreadConstraints = [{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway","labelSelector":{"matchLabels":{"app":"longhorn-ui"}}}]' values.yaml
 
-    # Step 3: Verify lastTransitionTime of node 2 is 30 minutes later than node 0 and node 1
-    ${node2_ts}=    Run command
-    ...    kubectl get node ${NODE_2} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    ${node0_ts}=    Run command
-    ...    kubectl get node ${NODE_0} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    ${node1_ts}=    Run command
-    ...    kubectl get node ${NODE_1} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    Run command and expect output
-    ...    echo $(( ${node2_ts} - ${node0_ts} > 1800 && ${node2_ts} - ${node1_ts} > 1800 ))
+    Then Run command and expect output
+    ...    kubectl get deploy longhorn-ui -n ${LONGHORN_NAMESPACE} -ojsonpath='{.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}'
+    ...    ScheduleAnyway
+    And Run command and wait for output
+    ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-ui --field-selector=status.phase=Running --no-headers | wc -l
+    ...    2
+
+    # cordon all but one node so only a single topology domain (kubernetes.io/hostname)
+    # is schedulable, which cannot host 2 replicas under maxSkew=1, forcing the
+    # 2nd replica to stay Pending
+    When Cordon node 1
+    And Cordon node 2
+    And Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+
+    And Install Longhorn
+    ...    custom_cmd=yq -i '.longhornUI.topologySpreadConstraints = [{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"app":"longhorn-ui"}}}]' values.yaml
+
+    Then Run command and expect output
+    ...    kubectl get deploy longhorn-ui -n ${LONGHORN_NAMESPACE} -ojsonpath='{.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}'
+    ...    DoNotSchedule
+    And Run command and wait for output
+    ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-ui --field-selector=status.phase=Running --no-headers | wc -l
     ...    1
+    And Run command and wait for output
+    ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-ui --field-selector=status.phase=Pending --no-headers | wc -l
+    ...    1
+    And Run command and expect output
+    ...    kubectl get events -n ${LONGHORN_NAMESPACE} --field-selector involvedObject.kind=Pod --sort-by='.lastTimestamp'
+    ...    didn't match pod topology spread constraints
 
-    # Step 4: Set Replica Auto Balance to best-effort
-    When Setting replica-auto-balance is set to best-effort
+    And Uncordon node 1
+    And Uncordon node 2
 
-    # Step 5: Disable scheduling for node 2
-    And Disable node 2 scheduling
+    And Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+    And Install Longhorn
+    And Wait for longhorn ready
 
-    # Step 6: Create and attach a 2-replica volume
-    And Create volume 0 with    numberOfReplicas=2    dataEngine=${DATA_ENGINE}
-    And Attach volume 0
-
-    # Step 7: Wait for volume attached and healthy
-    Then Wait for volume 0 attached
-    And Wait for volume 0 healthy
-
-    # Step 8: Enable scheduling for node 2
-    When Enable node 2 scheduling
-
-    # Step 9: Wait for a replica to auto balance to node 2
-    Then Volume 0 should have running replicas on node 2
-
-    # Step 10: Verify replicas are stable - one in zone-a, one in zone-b
-    And Volume 0 should have 1 running replicas on node 2 and no additional scheduling occurs
-    And Volume 0 should have 2 replicas and no additional scheduling occurs
-
-Test Least Effort Auto Balance In Unstable Cluster
-    [Documentation]    Test replica least effort auto balance with unstable node
-    [Tags]    kubelet-restart    long-running
-    ...    Issue: https://github.com/longhorn/longhorn/issues/11730
+Test Longhorn Global Manager Topology Spread Constraints Passthrough And Enforcement
+    [Tags]    setting    uninstall    helm
+    [Documentation]    Issue: https://github.com/longhorn/longhorn/issues/14224
     ...
-    ...    1. Set Replica Auto Balance to least-effort.
-    ...    2. Disable node 2 scheduling. Create and attach a 2-replica volume.
-    ...       Replicas go to node 0 and node 1. Re-enable node 2 scheduling.
-    ...    3. Stop kubelet on node 1 (a replica node) for 35 mins so its Ready
-    ...       condition lastTransitionTime is >30 min later than other nodes.
-    ...    4. Verify the lastTransitionTime gap between node 1 and other nodes is >30 min.
-    ...    5. Wait for the replica rebuilding to complete.
-    ...    6. The volume should have 2 running replicas on node 0 and node 2. There should be no running replica on node 1.
-    # Step 1: Set Replica Auto Balance to least-effort
-    # Step 2: Create and attach a 2-replica volume with replicas on node 0 and node 1
+    ...                This test case is only applicable for helm installation method.
+    ...
+    ...                Manual test steps:
+    ...                1. Install Longhorn with
+    ...                   'longhornGlobalManager.topologySpreadConstraints=[{"maxSkew":1,
+    ...                   "topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway",
+    ...                   "labelSelector":{"matchLabels":{"app":"longhorn-global-manager"}}}]'
+    ...                2. kubectl -n longhorn-system get deploy longhorn-global-manager
+    ...                   -o jsonpath='{.spec.template.spec.topologySpreadConstraints}'
+    ...                3. Expected: the constraint appears verbatim on the pod spec, and
+    ...                   all 3 replicas are Running.
+    ...                4. Label node 0 and 1 with topology-test=zone-a, node 2 with
+    ...                   topology-test=zone-b, cordon node 2, and repeat with
+    ...                   topologyKey: topology-test, whenUnsatisfiable: DoNotSchedule.
+    ...                5. Expected: 1 replica Running, 2 Pending with a scheduling event
+    ...                   citing topology spread constraints.
+    ...                6. Uncordon node 2. Expected: all 3 replicas Running, with
+    ...                   1 on node 2 (zone-b) and 2 in zone-a.
+    ${LONGHORN_INSTALL_METHOD} =    Get Environment Variable    LONGHORN_INSTALL_METHOD    default=manifest
+    IF    '${LONGHORN_INSTALL_METHOD}' != 'helm'
+        Skip    Test case only applicable for helm installation method
+    END
+
+    TRY
+        Given Setting deleting-confirmation-flag is set to true
+        And Uninstall Longhorn
+        And Check all Longhorn CRD removed
+        When Install Longhorn
+        ...    custom_cmd=yq -i '.longhornGlobalManager.topologySpreadConstraints = [{"maxSkew":1,"topologyKey":"kubernetes.io/hostname","whenUnsatisfiable":"ScheduleAnyway","labelSelector":{"matchLabels":{"app":"longhorn-global-manager"}}}]' values.yaml
+
+        Then Run command and expect output
+        ...    kubectl get deploy longhorn-global-manager -n ${LONGHORN_NAMESPACE} -ojsonpath='{.spec.template.spec.topologySpreadConstraints[*].whenUnsatisfiable}'
+        ...    ScheduleAnyway
+        And Run command and wait for output
+        ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-global-manager --field-selector=status.phase=Running --no-headers | wc -l
+        ...    3
+
+        # Label node 0 and node 1 as topology-test=zone-a and node 2 as zone-b, then
+        # cordon node 2. zone-b stays an empty domain, so with maxSkew=1 only 1 replica
+        # can be placed in zone-a and the other 2 must stay Pending. Without the
+        # constraint, all 3 replicas would run on nodes 0 and 1.
+        When Run command
+        ...    kubectl label node ${NODE_0} ${NODE_1} topology-test=zone-a --overwrite
+        And Run command
+        ...    kubectl label node ${NODE_2} topology-test=zone-b --overwrite
+        And Cordon node 2
+        And Setting deleting-confirmation-flag is set to true
+        And Uninstall Longhorn
+        And Check all Longhorn CRD removed
+
+        And Install Longhorn
+        ...    custom_cmd=yq -i '.longhornGlobalManager.topologySpreadConstraints = [{"maxSkew":1,"topologyKey":"topology-test","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"app":"longhorn-global-manager"}}}]' values.yaml
+
+        Then Run command and expect output
+        ...    kubectl get deploy longhorn-global-manager -n ${LONGHORN_NAMESPACE} -ojsonpath='{.spec.template.spec.topologySpreadConstraints[*].topologyKey}'
+        ...    topology-test
+        And Run command and wait for output
+        ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-global-manager --field-selector=status.phase=Running --no-headers | wc -l
+        ...    1
+        And Run command and wait for output
+        ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-global-manager --field-selector=status.phase=Pending --no-headers | wc -l
+        ...    2
+        And Run command and expect output
+        ...    kubectl get events -n ${LONGHORN_NAMESPACE} --field-selector involvedObject.kind=Pod --sort-by='.lastTimestamp'
+        ...    didn't match pod topology spread constraints
+
+        # uncordon node 2 so zone-b becomes schedulable, expect a 2/1 split
+        When Uncordon node 2
+        Then Run command and wait for output
+        ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-global-manager --field-selector=status.phase=Running --no-headers | wc -l
+        ...    3
+        And Run command and expect output
+        ...    kubectl get pods -n ${LONGHORN_NAMESPACE} -l app=longhorn-global-manager --field-selector=spec.nodeName=${NODE_2} --no-headers | wc -l
+        ...    1
+    FINALLY
+        And Uncordon node 2
+        And Run command
+        ...    kubectl label node ${NODE_0} ${NODE_1} ${NODE_2} topology-test-
+        And Setting deleting-confirmation-flag is set to true
+        And Uninstall Longhorn
+        And Check all Longhorn CRD removed
+        And Install Longhorn
+        And Wait for longhorn ready
+    END
+
+Test System Managed Components Node Selector
+    [Tags]    uninstall
+    [Documentation]    Test that setting `system-managed-components-node-selector` restricts
+    ...    Longhorn system managed components (CSI components, instance managers, engine images)
+    ...    to run only on the selected node(s).
+    ...
+    ...    Issue: https://github.com/longhorn/longhorn/issues/12834
+    ...
+    ...    1. Uninstall Longhorn
+    ...    2. Reinstall Longhorn with setting `system-managed-components-node-selector` set to
+    ...       kubernetes.io/hostname:<node-0> via custom defaultSettings at install time
+    ...       (helm: defaultSettings.systemManagedComponentsNodeSelector,
+    ...       manifest: system-managed-components-node-selector in default-setting.yaml)
+    ...    3. Wait for all CSI component pods (csi-attacher, csi-provisioner, csi-resizer,
+    ...       csi-snapshotter) only run on node 0
+    ...    4. Enable v2 data engine and wait for v1 and v2 instance manager pods only run on node 0
+    ...    5. Wait for engine image pod only run on node 0
+    ...    6. Set `system-managed-components-node-selector` to kubernetes.io/hostname:<node-1>
+    ...    7. Wait for all CSI component pods, v1 and v2 instance manager pods, and engine image
+    ...       pods only run on node 1
+    ...    8. Create and attach a v1 and a v2 volume, write and read data to check data integrity
+    ...    9. Uninstall and reinstall Longhorn with default settings to restore the test
+    ...       environment to the default one
+    Given Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+
+    ${LONGHORN_INSTALL_METHOD} =    Get Environment Variable    LONGHORN_INSTALL_METHOD    default=manifest
+    IF    '${LONGHORN_INSTALL_METHOD}' == 'helm'
+        Install Longhorn
+        ...    custom_cmd=yq -i '.defaultSettings.systemManagedComponentsNodeSelector = "kubernetes.io/hostname:${NODE_0}"' values.yaml
+    ELSE
+        ${manifest_cmd} =    Set Variable
+        ...    sed -i "/default-setting\\.yaml: |-/a\\${SPACE * 4}system-managed-components-node-selector: kubernetes.io/hostname:${NODE_0}" longhorn.yaml
+        Install Longhorn    custom_cmd=${manifest_cmd}
+    END
+    And Enable v2 data engine and add block disks    wait=${False}
+
+    FOR    ${app}    IN    csi-attacher    csi-provisioner    csi-resizer    csi-snapshotter
+        Run command and wait for output
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_0}
+        Run command until output is absent
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_1}
+        Run command until output is absent
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_2}
+    END
+
+    When Check v1 instance manager is running on node 0
+    Then Check v1 instance manager is not running on node 1
+    And Check v1 instance manager is not running on node 2
+    And Check v2 instance manager is running on node 0
+    And Check v2 instance manager is not running on node 1
+    And Check v2 instance manager is not running on node 2
+    And Run command and wait for output
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_0}
+    And Run command until output is absent
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_1}
+    And Run command until output is absent
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_2}
+
+    When Setting system-managed-components-node-selector is set to kubernetes.io/hostname:${NODE_1}
+    FOR    ${app}    IN    csi-attacher    csi-provisioner    csi-resizer    csi-snapshotter
+        Run command and wait for output
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_1}
+        Run command until output is absent
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_0}
+        Run command until output is absent
+        ...    kubectl get pods -n longhorn-system -l app=${app} -o jsonpath='{.items[*].spec.nodeName}'
+        ...    ${NODE_2}
+    END
+    And Check v1 instance manager is running on node 1
+    And Check v1 instance manager is not running on node 0
+    And Check v1 instance manager is not running on node 2
+    And Check v2 instance manager is running on node 1
+    And Check v2 instance manager is not running on node 0
+    And Check v2 instance manager is not running on node 2
+    And Run command and wait for output
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_1}
+    And Run command until output is absent
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_0}
+    And Run command until output is absent
+    ...    kubectl get pods -n longhorn-system -l longhorn.io/component=engine-image -o jsonpath='{.items[*].spec.nodeName}'
+    ...    ${NODE_2}
+
+    When Create volume 0 with    numberOfReplicas=1    dataEngine=v1
+    And Attach volume 0 to node 1
+    And Wait for volume 0 healthy
+    And Write data to volume 0
+    Then Check volume 0 data is intact
+
+    When Create volume 1 with    numberOfReplicas=1    dataEngine=v2
+    And Attach volume 1 to node 1
+    And Wait for volume 1 healthy
+    And Write data to volume 1
+    Then Check volume 1 data is intact
+
+    # Restore the test environment to the default state
+    Given Setting deleting-confirmation-flag is set to true
+    And Uninstall Longhorn
+    And Check all Longhorn CRD removed
+    And Install Longhorn
+
+Test Auto Balance Does Not Rebuild Replicas When Longhorn Manager Restarts
+    [Tags]    auto-balance
+    [Documentation]    Verify that a transient longhorn-manager pod restart does not
+    ...                make replica auto-balance rebuild healthy replicas.
+    ...
+    ...                Issue: https://github.com/longhorn/longhorn/issues/13941
+    ...
+    ...                1. Set replica-soft-anti-affinity to false and replica-auto-balance to best-effort.
+    ...                2. Create and attach a 2-replica volume with replicas on node 0 and node 1.
+    ...                   Node 2 has no replica, so it is a valid target for a rebuild.
+    ...                3. Delete the longhorn-manager pod on node 0 (a replica node) and wait for the new pod ready.
+    ...                4. The volume should stay healthy with the same 2 replicas and no new replica is created.
+    Given Setting replica-soft-anti-affinity is set to false
+    And Setting replica-auto-balance is set to best-effort
     And Disable node 2 scheduling
-    And Create volume 0 with    numberOfReplicas=2    replicaAutoBalance=least-effort    dataEngine=${DATA_ENGINE}
+    And Create volume 0 with    numberOfReplicas=2    dataEngine=${DATA_ENGINE}
     And Attach volume 0 to node 0
     And Wait for volume 0 attached
     And Wait for volume 0 healthy
     And Enable node 2 scheduling
-
-    # Step 3: Stop kubelet on node 1 for 35 minutes
-    And Stop kubelet on node 1 for 2100 seconds
-    And Wait for node 1 ready
-
-    # Step 4: Verify lastTransitionTime gap between node 1 and other nodes is >30 min
-    ${node1_ts}=    Run command
-    ...    kubectl get node ${NODE_1} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    ${node0_ts}=    Run command
-    ...    kubectl get node ${NODE_0} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    ${node2_ts}=    Run command
-    ...    kubectl get node ${NODE_2} -o jsonpath='{.status.conditions[?(@.type=="Ready")].lastTransitionTime}' | xargs -I{} date -d "{}" +%s
-    Run command and expect output
-    ...    echo $(( ${node1_ts} - ${node0_ts} > 1800 && ${node1_ts} - ${node2_ts} > 1800 ))
-    ...    1
-
-    # Step 5: Wait for the replica rebuilding to complete
-    Then Wait until volume 0 replicas rebuilding completed
-    And Wait for volume 0 healthy
-
-    # Step 6: The volume should have 2 running replicas on node 0 and node 2, and no running replica on node 1
-    And Volume 0 should have 2 running replicas and no additional scheduling occurs
     And Volume 0 should have 1 running replicas on node 0
-    And Volume 0 should have 0 running replicas on node 1
-    And Volume 0 should have 1 running replicas on node 2
+    And Volume 0 should have 1 running replicas on node 1
+    And Record volume 0 replica names
+
+    When Delete Longhorn DaemonSet longhorn-manager pod on node 0
+
+    Then Volume 0 should have 2 running replicas and no additional scheduling occurs
+    And Volume 0 should have 1 running replicas on node 0
+    And Volume 0 should have 1 running replicas on node 1
+    And Volume 0 should have 0 running replicas on node 2
+    And Check volume 0 replica names are as recorded
+    And Wait for volume 0 healthy

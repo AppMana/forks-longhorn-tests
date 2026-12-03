@@ -12,19 +12,40 @@ Library    ../libs/keywords/replica_keywords.py
 Library    ../libs/keywords/instancemanager_keywords.py
 
 *** Keywords ***
+Wait for pod deleted
+    [Arguments]    ${pod_name}    ${namespace}=default
+    wait_until_pod_deleted    ${pod_name}    ${namespace}
+
 Create pod ${pod_id} using volume ${volume_id}
+    [Arguments]    &{config}
     ${pod_name} =    generate_name_with_suffix    pod    ${pod_id}
     ${claim_name} =    generate_name_with_suffix    volume    ${volume_id}
-    create_pod    ${pod_name}    ${claim_name}
+    create_pod    ${pod_name}    ${claim_name}    &{config}
 
 Create pod ${pod_id} using persistentvolumeclaim ${claim_id}
+    [Arguments]    &{config}
     ${pod_name} =    generate_name_with_suffix    pod    ${pod_id}
     ${claim_name} =    generate_name_with_suffix    claim    ${claim_id}
-    create_pod    ${pod_name}    ${claim_name}
+    create_pod    ${pod_name}    ${claim_name}    &{config}
+
+Assert block device size in pod ${pod_id} is ${size}
+    ${expected_bytes} =    convert_size_to_bytes    ${size}    to_str=True
+    ${pod_name} =    generate_name_with_suffix    pod    ${pod_id}
+    wait_for_block_device_size_in_pod    ${pod_name}    ${expected_bytes}
+
+Wait for pod ${pod_id} deleted
+    [Documentation]    Wait for a pod to disappear
+    [Arguments]    ${namespace}=default    ${timeout}=120s
+    ${pod_name} =    generate_name_with_suffix    pod    ${pod_id}
+    execute_command    kubectl wait -n ${namespace} --for=delete pod/${pod_name} --timeout=${timeout}
 
 Wait for pod ${pod_id} running
     ${pod_name} =    generate_name_with_suffix    pod    ${pod_id}
     wait_for_workload_pods_running    ${pod_name}
+
+Wait for ${workload_kind} ${workload_id} pods running
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    wait_for_workload_pods_running    ${workload_name}
 
 Delete pod of ${workload_kind} ${workload_id}
     [Arguments]    &{config}
@@ -116,7 +137,9 @@ Power off volume node of ${workload_kind} ${workload_id} for ${duration} minutes
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     ${volume_name} =    get_workload_volume_name    ${workload_name}
     ${node_name} =    get_volume_node    ${volume_name}
+    Append to list    ${powered_off_nodes}    ${node_name}
     reboot_node_by_name    ${node_name}    ${duration}
+    Remove Values From List    ${powered_off_nodes}    ${node_name}
 
 Power off volume node of ${workload_kind} ${workload_id}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
@@ -140,7 +163,42 @@ Reboot volume node of ${workload_kind} ${workload_id}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     ${volume_name} =    get_workload_volume_name    ${workload_name}
     ${node_name} =    get_volume_node    ${volume_name}
+    Append to list    ${powered_off_nodes}    ${node_name}
     reboot_node_by_name    ${node_name}
+    Remove Values From List    ${powered_off_nodes}    ${node_name}
+
+Get volume name of ${workload_kind} ${workload_id}
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${volume_name} =    get_workload_volume_name    ${workload_name}
+    RETURN    ${volume_name}
+
+Get ${workload_kind} ${workload_id} pod node names
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${node_names} =    get_all_workload_node_names    ${workload_name}
+    RETURN    ${node_names}
+
+Get pod name of ${workload_kind} ${workload_id}
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${pod_name} =    get_workload_pod_name    ${workload_name}
+    RETURN    ${pod_name}
+
+Get pod names of ${workload_kind} ${workload_id}
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${pod_names} =    get_workload_pod_names    ${workload_name}
+    RETURN    ${pod_names}
+
+Get pod name of ${workload_kind} ${workload_id} not on node ${node_name}
+    [Documentation]    Return a pod of the workload that is not scheduled on ${node_name}.
+    ...    Useful for picking a pod that will survive powering off that node, e.g. to
+    ...    keep an fsync writer running through a share-manager failover.
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${pod_name} =    get_workload_pod_name_not_on_node    ${workload_name}    ${node_name}
+    RETURN    ${pod_name}
+
+Wait for volume of ${workload_kind} ${workload_id} degraded
+    ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${volume_name} =    get_workload_volume_name    ${workload_name}
+    wait_for_volume_degraded    ${volume_name}
 
 Wait for volume of ${workload_kind} ${workload_id} detached
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
@@ -156,6 +214,12 @@ Wait for volume of ${workload_kind} ${workload_id} healthy
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     wait_for_workload_volume_healthy    ${workload_name}
 
+Wait for volume engine of ${workload_kind} ${workload_id} size to be ${size}
+    [Documentation]    Wait for engine.spec.volumeSize and engine.status.currentSize to equal the size
+    ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${volume_name} =    get_workload_volume_name    ${workload_name}
+    wait_for_volume_expand_to_size    ${volume_name}    ${size}
+
 Wait until volume of ${workload_kind} ${workload_id} replica rebuilding started on ${replica_locality}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     ${volume_name} =    get_workload_volume_name    ${workload_name}
@@ -170,6 +234,11 @@ Wait for volume of ${workload_kind} ${workload_id} attached and unknown
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     ${volume_name} =    get_workload_volume_name    ${workload_name}
     wait_for_volume_unknown    ${volume_name}
+
+Wait for volume of ${workload_kind} ${workload_id} not healthy
+    ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${volume_name} =    get_workload_volume_name    ${workload_name}
+    wait_for_volume_robustness_not    ${volume_name}    healthy
 
 Wait for volume of ${workload_kind} ${workload_id} faulted
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
@@ -253,6 +322,14 @@ Wait for ${workload_kind} ${workload_id} pod stuck in ${expect_state} on the ori
     wait_for_pod_kept_in_state    ${workload_name}    ${expect_state}
     wait_for_workload_pod_on_node    ${workload_name}    ${last_volume_node}
 
+Wait for ${workload_kind} ${workload_id} pods restarted
+    [Arguments]    ${timeout}=${None}
+    [Documentation]    Return True if all pods restarted within the retries, False otherwise.
+    ...    ${timeout} is the number of retries, the default retry count is used if it is not set.
+    ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${restarted} =    wait_for_workload_pods_restarted    ${workload_name}    ${timeout}
+    RETURN    ${restarted}
+
 Wait for ${workload_kind} ${workload_id} pod stuck in ${expect_state}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     wait_for_pod_kept_in_state    ${workload_name}    ${expect_state}
@@ -296,6 +373,11 @@ Delete Longhorn ${workload_kind} ${workload_name} pod on node ${node_id}
     ${longhorn_namespace} =    get_longhorn_namespace
     delete_workload_pod_on_node    ${workload_name}    ${node_name}    ${longhorn_namespace}    ${label_selector}
 
+Wait for Longhorn ${workload_kind} ${workload_name} pod on node ${node_id} deleted
+    ${node_name} =    get_node_by_index    ${node_id}
+    ${longhorn_namespace} =    get_longhorn_namespace
+    wait_for_workload_pod_deleted_on_node    ${workload_name}    ${node_name}    ${longhorn_namespace}
+
 Delete Longhorn ${workload_kind} ${workload_name} pod on all nodes
     ${node_names} =    list_node_names_by_role    worker
 
@@ -317,6 +399,18 @@ Delete Longhorn ${workload_kind} ${workload_name} pod
     ${pod_name} =    get_workload_pod_name    ${workload_name}    ${longhorn_namespace}
     Log    ${pod_name}
     delete_pod    ${pod_name}     ${longhorn_namespace}
+
+Record ${workload_kind} ${workload_id} Kubernetes VolumeAttachment
+    [Documentation]    Record the attached Kubernetes CSI VolumeAttachment before node failure.
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${volume_attachment_name} =    get_workload_kubernetes_volume_attachment    ${workload_name}
+    Set Test Variable    ${volume_attachment_name}
+
+Kubernetes volume attachment should exist
+    workload_keywords.kubernetes_volume_attachment_should_exist    ${volume_attachment_name}
+
+Wait for Kubernetes volume attachment deleted
+    workload_keywords.wait_for_kubernetes_volume_attachment_deleted    ${volume_attachment_name}
 
 Force delete ${workload_kind} ${workload_id} pod on the original node
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
@@ -366,6 +460,19 @@ Upgrade volume ${workload_kind} ${workload_id} engine to ${custom_engine_image}
     upgrade_engine_image    ${volume_name}    ${custom_engine_image}
     wait_for_engine_image_upgrade_completed    ${volume_name}    ${custom_engine_image}
 
+Record ${workload_kind} ${workload_id} pod uid
+    [Arguments]    ${namespace}=default
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${pod_uid} =    get_workload_pod_uid    ${workload_name}    ${namespace}
+    Should Not Be Empty    ${pod_uid}
+    RETURN    ${pod_uid}
+
+Request volume remount for ${workload_kind} ${workload_id}
+    [Documentation]    Patch the volume remount request and return the original pod name.
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    ${pod_name} =    request_workload_volume_remount    ${workload_name}
+    RETURN    ${pod_name}
+
 Record ${workload_kind} ${workload_id} pod UIDs
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
     ${pod_uids} =    get_workload_pod_uids    ${workload_name}
@@ -399,6 +506,10 @@ Check ${workload_kind} ${workload_id} pods not recreated
 Rollout restart ${workload_kind} ${workload_id} in namespace ${namespace}
     ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
     rollout_restart_workload    ${workload_kind}    ${workload_name}    ${namespace}
+
+Wait for rollout of ${workload_kind} ${workload_id} in namespace ${namespace} to complete
+    ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
+    rollout_status_workload    ${workload_kind}    ${workload_name}    ${namespace}
 
 Volume of ${workload_kind} ${workload_id} actual size should be less than ${size}
     ${workload_name} =    generate_name_with_suffix    ${workload_kind}    ${workload_id}
@@ -442,9 +553,9 @@ Check volume of ${workload_kind} ${workload_id} kept in faulted
         Sleep    ${RETRY_INTERVAL}
     END
 
-Start fio randwrite with crc32c verify in ${workload_kind} ${workload_id}
+Start fio write with crc32c verify in ${workload_kind} ${workload_id}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}
-    start_fio_randwrite_with_verify_in_workload    ${workload_name}
+    start_fio_write_with_verify_in_workload    ${workload_name}
 
 Stop fio in ${workload_kind} ${workload_id}
     ${workload_name} =   generate_name_with_suffix    ${workload_kind}    ${workload_id}

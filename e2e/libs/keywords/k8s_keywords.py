@@ -14,7 +14,8 @@ from k8s.k8s import get_instance_manager_on_node
 from k8s.k8s import check_instance_manager_pdb_not_exist
 from k8s.k8s import wait_for_namespace_pods_running
 from k8s.k8s import get_longhorn_node_condition_status
-from k8s.k8s import set_k8s_node_zone
+from k8s.k8s import set_node_zone
+from k8s.k8s import set_node_region
 from k8s.k8s import verify_pod_log_after_time_contains
 from k8s.k8s import deploy_system_upgrade_controller
 from k8s.k8s import upgrade_k8s_to_latest_version
@@ -24,10 +25,15 @@ from k8s.k8s import remove_longhorn_component_resources_limit
 from k8s.k8s import verify_pod_log_after_time_not_contains
 from k8s.k8s import is_namespaced_pods_all_running
 from k8s.k8s import get_pods_by_label_selector
+from k8s.k8s import get_lease_holder
+from k8s.k8s import wait_for_lease_holder_changed
 from k8s.k8s import verify_pods_log_after_time_contains
 from k8s.k8s import verify_pods_log_after_time_not_contains
 from k8s.k8s import wait_for_node_ready
+from k8s.k8s import wait_for_node_down
 from k8s.k8s import get_csi_driver_storage_capacity
+
+from utility.utility import wait_for_cluster_ready
 
 from node import Node
 
@@ -40,36 +46,24 @@ class k8s_keywords:
 
     def restart_kubelet(self, node_name, downtime_in_sec, wait=True):
         logging(f'Restarting kubelet on node {node_name} with downtime {downtime_in_sec} seconds')
-        stop_kubelet(node_name)
 
-        def background():
-            time.sleep(int(downtime_in_sec))
-            start_kubelet(node_name)
+        if int(downtime_in_sec) == 0:
+            restart_kubelet(node_name)
             logging(f'Kubelet on node {node_name} is restarted')
-
-        if wait:
-            background()
+            return
         else:
-            thread = threading.Thread(target=background)
-            thread.start()
-
-    def restart_kubelet_on_nodes(self, downtime_in_sec, node_list, wait=True):
-        logging(f'Restarting kubelet on nodes {node_list} with downtime {downtime_in_sec} seconds')
-        for node_name in node_list:
-            logging(f"Stopping kubelet on node {node_name}")
             stop_kubelet(node_name)
 
-        def background():
-            time.sleep(int(downtime_in_sec))
-            for node_name in node_list:
-                logging(f"Starting kubelet on node {node_name}")
+            def background():
+                time.sleep(int(downtime_in_sec))
                 start_kubelet(node_name)
+                logging(f'Kubelet on node {node_name} is restarted')
 
-        if wait:
-            background()
-        else:
-            thread = threading.Thread(target=background)
-            thread.start()
+            if wait:
+                background()
+            else:
+                thread = threading.Thread(target=background)
+                thread.start()
 
     def delete_volume_node(self, volume_name):
         volume_keywords = BuiltIn().get_library_instance('volume_keywords')
@@ -86,19 +80,27 @@ class k8s_keywords:
     def delete_node(self, node_name):
         delete_node(node_name)
 
-    def set_k8s_node_zone(self, node_name, zone_name):
-        set_k8s_node_zone(node_name, zone_name)
+    def set_node_zone(self, node_name, zone_name):
+        set_node_zone(node_name, zone_name)
 
-    def cleanup_k8s_node_zone(self):
+    def cleanup_node_zone(self):
         nodes = Node().list_node_names_by_role("worker")
         for node in nodes:
-            set_k8s_node_zone(node)
+            set_node_zone(node)
+
+    def set_node_region(self, node_name, region_name):
+        set_node_region(node_name, region_name)
+
+    def cleanup_node_region(self):
+        nodes = Node().list_node_names_by_role("worker")
+        for node in nodes:
+            set_node_region(node)
 
     def drain_node(self, node_name):
         drain_node(node_name)
 
-    def force_drain_node(self, node_name):
-        force_drain_node(node_name)
+    def force_drain_node(self, node_name, timeout=None):
+        force_drain_node(node_name, timeout)
 
     def uncordon_node(self, node_name):
         uncordon_node(node_name)
@@ -124,6 +126,9 @@ class k8s_keywords:
     def wait_for_node_ready(self, node_name):
         return wait_for_node_ready(node_name)
 
+    def wait_for_node_down(self, node_name):
+        return wait_for_node_down(node_name)
+
     def check_node_cordoned(self, node_name):
         check_node_cordoned(node_name)
 
@@ -139,11 +144,11 @@ class k8s_keywords:
     def get_longhorn_node_condition_status(self, node_name, type):
         return get_longhorn_node_condition_status(node_name, type)
 
-    def verify_pod_log_after_time_contains(self, pod_name, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE):
-        return verify_pod_log_after_time_contains(pod_name, expect_log, test_start_time, namespace)
+    def verify_pod_log_after_time_contains(self, pod_name, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE, container=None):
+        return verify_pod_log_after_time_contains(pod_name, expect_log, test_start_time, namespace, container=container)
 
-    def verify_pod_log_after_time_not_contains(self, pod_name, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE):
-        return verify_pod_log_after_time_not_contains(pod_name, expect_log, test_start_time, namespace)
+    def verify_pod_log_after_time_not_contains(self, pod_name, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE, container=None):
+        return verify_pod_log_after_time_not_contains(pod_name, expect_log, test_start_time, namespace, container=container)
 
     def deploy_system_upgrade_controller(self):
         return deploy_system_upgrade_controller()
@@ -190,11 +195,20 @@ class k8s_keywords:
     def get_longhorn_ui_pods(self, namespace=constant.LONGHORN_NAMESPACE):
         return get_pods_by_label_selector(constant.LABEL_SELECTOR_LONGHORN_UI, namespace)
 
+    def get_longhorn_global_manager_pods(self, namespace=constant.LONGHORN_NAMESPACE):
+        return get_pods_by_label_selector(constant.LABEL_SELECTOR_GLOBAL_MANAGER, namespace)
+
+    def get_global_manager_lease_holder(self, namespace=constant.LONGHORN_NAMESPACE):
+        return get_lease_holder(constant.GLOBAL_MANAGER_LEASE_NAME, namespace)
+
+    def wait_for_global_manager_lease_holder_changed(self, old_holder, namespace=constant.LONGHORN_NAMESPACE):
+        return wait_for_lease_holder_changed(constant.GLOBAL_MANAGER_LEASE_NAME, old_holder, namespace)
+
     def get_pods_by_label_selector(self, label_selector, namespace=constant.LONGHORN_NAMESPACE):
         return get_pods_by_label_selector(label_selector, namespace)
 
-    def verify_pods_log_after_time_contains(self, label_selector, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE):
-        return verify_pods_log_after_time_contains(label_selector, expect_log, test_start_time, namespace)
+    def verify_pods_log_after_time_contains(self, label_selector, expect_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE, container=None):
+        return verify_pods_log_after_time_contains(label_selector, expect_log, test_start_time, namespace, container)
 
     def verify_pods_log_after_time_not_contains(self, label_selector, unexpected_log, test_start_time, namespace=constant.LONGHORN_NAMESPACE):
         return verify_pods_log_after_time_not_contains(label_selector, unexpected_log, test_start_time, namespace)
@@ -207,3 +221,8 @@ class k8s_keywords:
         actual_value = get_csi_driver_storage_capacity(driver_name)
         assert actual_value == expected_value, f"Expected CSI driver {driver_name} storageCapacity to be {expected_value}, but got {actual_value}"
         return actual_value
+
+    def wait_for_cluster_ready(self):
+        logging("Waiting for all Kubernetes nodes to be ready")
+        wait_for_cluster_ready()
+

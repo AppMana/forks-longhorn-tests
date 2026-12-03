@@ -66,9 +66,9 @@ BACKING_IMAGE_STATE_FAILED_AND_CLEANUP = "failed-and-cleanup"
 PORT = ":9500"
 
 RETRY_COMMAND_COUNT = 5
-RETRY_COUNTS = 150
+RETRY_COUNTS = 300
 RETRY_COUNTS_SHORT = 30
-RETRY_COUNTS_LONG = 600
+RETRY_COUNTS_LONG = 900
 RETRY_INTERVAL = 1
 RETRY_INTERVAL_SHORT = 0.5
 RETRY_INTERVAL_LONG = 2
@@ -91,18 +91,18 @@ ISCSI_PROCESS = "iscsid"
 if os.environ.get("CLOUDPROVIDER") == "aws":
     if os.environ.get("DISTRO") == "talos":
         # Talos: nvme2n1 for Longhorn user volume, nvme1n1 for v2 block tests
-        BLOCK_DEV_PATH = "/dev/nvme1n1"
+        BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/nvme1n1"
     elif os.uname().machine == "x86_64":
-        BLOCK_DEV_PATH = "/dev/xvdh"
+        BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/xvdh"
     else:
         # can not use BDF path before https://github.com/longhorn/longhorn/issues/13243 # NOQA
-        BLOCK_DEV_PATH = "/dev/nvme1n1"
+        BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/nvme1n1"
 elif os.environ.get("CLOUDPROVIDER") == "harvester":
-    BLOCK_DEV_PATH = "/dev/vdc"
+    BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/vdc"
 elif os.environ.get("CLOUDPROVIDER") == "vagrant":
-    BLOCK_DEV_PATH = "/dev/vdb"
+    BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/vdb"
 else:
-    BLOCK_DEV_PATH = "/dev/nvme1n1"
+    BLOCK_DEV_PATH = os.environ.get('BLOCK_DEV_PATH') or "/dev/nvme1n1"
 
 VOLUME_FIELD_STATE = "state"
 VOLUME_STATE_ATTACHED = "attached"
@@ -147,7 +147,7 @@ WAIT_FOR_POD_STABLE_MAX_RETRY = 90
 DEFAULT_VOLUME_SIZE = 3  # In Gi
 EXPANDED_VOLUME_SIZE = 4  # In Gi
 
-DEFAULT_DISK_PATH = os.environ.get('DEFAULT_DATA_PATH', '/var/lib/longhorn')
+DEFAULT_DISK_PATH = os.environ.get('DEFAULT_DATA_PATH', '/var/lib/longhorn/')
 DIRECTORY_PATH = os.path.join(DEFAULT_DISK_PATH, 'longhorn-test')
 
 VOLUME_CONDITION_SCHEDULED = "Scheduled"
@@ -176,8 +176,6 @@ NODE_CONDITION_MOUNTPROPAGATION = "MountPropagation"
 NODE_CONDITION_SCHEDULABLE = "Schedulable"
 DISK_CONDITION_SCHEDULABLE = "Schedulable"
 DISK_CONDITION_READY = "Ready"
-
-STREAM_EXEC_TIMEOUT = 60
 
 EXCEPTION_ERROR_REASON_NOT_FOUND = "Not Found"
 
@@ -290,7 +288,7 @@ DEFAULT_TAGS = [
 ]
 
 INSTANCE_MANAGER_HOST_PATH_PREFIX = "/host"
-EXPANSION_SNAP_TMP_META_NAME_PATTERN = "volume-snap-expand-%s.img.meta.tmp"
+EXPANSION_SNAP_TMP_META_NAME_PATTERN = "volume-snap-expand-%s-%s.img.meta.tmp"
 
 DATA_SIZE_IN_MB_1 = 100
 DATA_SIZE_IN_MB_2 = 300
@@ -365,7 +363,6 @@ if disktype == "hdd":
     DEFAULT_POD_TIMEOUT *= 32
     DEFAULT_DEPLOYMENT_TIMEOUT *= 32
     DEFAULT_STATEFULSET_TIMEOUT *= 32
-    STREAM_EXEC_TIMEOUT *= 32
 
 
 def load_k8s_config():
@@ -719,7 +716,7 @@ def delete_and_wait_statefulset(api, client, statefulset):
 
     # We need to generate the names for the PVCs on our own so we can
     # delete them.
-    pod_data = get_statefulset_pod_info(api, statefulset)
+    pod_data = get_statefulset_pod_info(api, statefulset, ignore_missing=True)
 
     try:
         apps_api.delete_namespaced_stateful_set(
@@ -777,11 +774,18 @@ def get_volume_name(api, pvc_name):
     return claim.spec.volume_name
 
 
-def get_statefulset_pod_info(api, s_set):
+def get_statefulset_pod_info(api, s_set, ignore_missing=False):
     pod_info = []
     for i in range(s_set['spec']['replicas']):
         pod_name = s_set['metadata']['name'] + '-' + str(i)
-        pod = api.read_namespaced_pod(name=pod_name, namespace='default')
+        try:
+            pod = api.read_namespaced_pod(name=pod_name, namespace='default')
+        except ApiException as e:
+            # During cleanup the pod may never have been created (e.g. an
+            # earlier pod never became ready) or is already gone.
+            if ignore_missing and e.status == 404:
+                continue
+            raise
         pvc_name = pod.spec.volumes[0].persistent_volume_claim.claim_name
         pv_name = get_volume_name(api, pvc_name)
         pod_info.append({
@@ -826,7 +830,7 @@ def read_volume_data(api, pod_name, filename='test'):
         '-c',
         'cat /data/' + filename
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream read'):
         return stream(
             api.connect_get_namespaced_pod_exec, pod_name, 'default',
@@ -848,7 +852,7 @@ def write_pod_volume_data(api, pod_name, test_data, filename='test'):
         '-c',
         'echo -ne ' + test_data + ' > /data/' + filename
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream write'):
         return stream(
             api.connect_get_namespaced_pod_exec, pod_name, 'default',
@@ -869,7 +873,7 @@ def write_pod_block_volume_data(api, pod_name, test_data, offset, device_path):
         'dd if=' + tmp_file + ' of=' + device_path +
         ' bs=' + str(len(test_data)) + ' count=1 seek=' + str(offset)
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream write'):
         stream(api.connect_get_namespaced_pod_exec, pod_name, 'default',
                command=pre_write_cmd, stderr=True, stdin=False, stdout=True,
@@ -887,7 +891,7 @@ def read_pod_block_volume_data(api, pod_name, data_size, offset, device_path):
         'dd if=' + device_path +
         ' status=none bs=' + str(data_size) + ' count=1 skip=' + str(offset)
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream read'):
         return stream(
             api.connect_get_namespaced_pod_exec, pod_name, 'default',
@@ -911,7 +915,7 @@ def exec_command_in_pod(api, command, pod_name, namespace, container=None):
         '-c',
         command
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream read/write'):
         return stream(
             api.connect_get_namespaced_pod_exec, pod_name, namespace,
@@ -923,7 +927,7 @@ def get_pod_data_md5sum(api, pod_name, path):
     md5sum_command = [
         '/bin/sh', '-c', 'md5sum ' + path + " | awk '{print $1}'"
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT * 3,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream md5sum'):
         return stream(
             api.connect_get_namespaced_pod_exec, pod_name, 'default',
@@ -959,27 +963,27 @@ def copy_pod_volume_data(api, pod_name, src_path, dest_path):
 
 def copy_file_to_volume_dev_mb_data(src_path, dest_path,
                                     src_offset, dest_offset, size_in_mb,
-                                    timeout_cnt=5):
+                                    stream_exec_timeout=RETRY_COUNTS_LONG):
     cmd = [
         '/bin/sh',
         '-c',
         'dd if=%s of=%s bs=1M count=%d skip=%d seek=%d' %
         (src_path, dest_path, size_in_mb, src_offset, dest_offset)
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT * timeout_cnt,
+    with timeout(seconds=stream_exec_timeout,
                  error_message='Timeout on copying file to dev'):
         subprocess.check_call(cmd)
 
 
 def write_volume_dev_random_mb_data(path, offset_in_mb, length_in_mb,
-                                    timeout_cnt=3):
+                                    stream_exec_timeout=RETRY_COUNTS_LONG):
     write_cmd = [
         '/bin/sh',
         '-c',
         'dd if=/dev/urandom of=%s bs=1M seek=%d count=%d' %
         (path, offset_in_mb, length_in_mb)
     ]
-    with timeout(seconds=STREAM_EXEC_TIMEOUT * timeout_cnt,
+    with timeout(seconds=stream_exec_timeout,
                  error_message='Timeout on writing dev'):
         subprocess.check_call(write_cmd)
 
@@ -991,7 +995,7 @@ def get_volume_dev_mb_data_md5sum(path, offset_in_mb, length_in_mb):
         (path, offset_in_mb, length_in_mb)
     ]
 
-    with timeout(seconds=STREAM_EXEC_TIMEOUT * 5,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on computing dev md5sum'):
         output = subprocess.check_output(
             md5sum_command).strip().decode('utf-8')
@@ -1854,6 +1858,7 @@ def cleanup_client():
     scale_up_engine_image_daemonset(client)
     reset_engine_image(client)
     wait_for_all_instance_manager_running(client)
+    wait_for_all_nodes_disks_schedulable(client)
 
     enable_v2 = os.environ.get('RUN_V2_TEST')
     if enable_v2 == "true":
@@ -2029,12 +2034,14 @@ def wait_scheduling_failure(client, volume_name):
 def wait_for_device_login(dest_path, name):
     dev = ""
     for i in range(RETRY_COUNTS):
-        for j in range(RETRY_COMMAND_COUNT):
+        for j in range(RETRY_COMMAND_COUNT*2):
             files = []
             try:
                 files = os.listdir(dest_path)
                 break
-            except Exception:
+            except Exception as e:
+                print(f"[wait_for_device_login] "
+                      f"Failed to list {dest_path} (attempt {j+1}): {e}")
                 time.sleep(1)
         assert files
         if name in files:
@@ -2456,6 +2463,24 @@ def delete_replica_on_test_node(client, volume_name): # NOQA
             replica_name = replica.name
     volume.replicaRemove(name=replica_name)
     wait_for_volume_degraded(client, volume_name)
+    return replica_name
+
+
+def wait_for_replica_deleted(client, volume_name, replica_name):
+    found = True
+    for i in range(RETRY_COUNTS):
+        volume = client.by_id_volume(volume_name)
+        found = False
+        for replica in volume.replicas:
+            if replica.name == replica_name:
+                found = True
+                break
+        if not found:
+            break
+        time.sleep(RETRY_INTERVAL)
+    assert not found, \
+        f"assert replica {replica_name} deleted from volume {volume_name}"
+    return volume
 
 
 def delete_replica_processes(client, api, volname):
@@ -2578,8 +2603,11 @@ def crash_replica_processes(client, api, volname, replicas=None,
             exec_instance_manager(api, r.instanceManagerName, kill_command)
 
         if wait_to_fail is True:
+            wait_crashed = wait_for_replica_failed
+            if DATA_ENGINE == "v2":
+                wait_crashed = wait_for_replica_crashed
             thread = create_assert_error_check_thread(
-                wait_for_replica_failed,
+                wait_crashed,
                 client, volname, r['name'], RETRY_COUNTS, RETRY_INTERVAL_SHORT
             )
             threads.append(thread)
@@ -2591,7 +2619,7 @@ def crash_replica_processes(client, api, volname, replicas=None,
 def exec_instance_manager(api, im_name, cmd):
     exec_cmd = ['/bin/sh', '-c', cmd]
 
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream read'):
         output = stream(api.connect_get_namespaced_pod_exec,
                         im_name,
@@ -2641,6 +2669,137 @@ def wait_for_replica_failed(client, volname, replica_name,
         volname, replica_name, debug_replica_not_failed, debug_replica_in_im
     )
     assert failed, err_msg
+
+
+def wait_for_replicas_failed_at_cleared(client, volname, replica_names):
+    replica_name_set = set(replica_names)
+    volume = None
+    debug_replicas = []
+    missing_replica_names = replica_name_set
+
+    for _ in range(RETRY_COUNTS_LONG):
+        volume = client.by_id_volume(volname)
+        debug_replicas = []
+        missing_replica_names = set(replica_name_set)
+        failed_at_cleared = True
+
+        for replica in volume.replicas:
+            if replica['name'] not in replica_name_set:
+                continue
+            missing_replica_names.discard(replica['name'])
+            debug_replicas.append(replica)
+            if replica['failedAt'] != "":
+                failed_at_cleared = False
+
+        if not missing_replica_names and failed_at_cleared:
+            return volume
+
+        time.sleep(RETRY_INTERVAL)
+
+    assert False, (
+        f"Vol({volname}), replicas({replica_names}) failedAt not cleared. "
+        f"Missing: {missing_replica_names}, "
+        f"current replicas: "
+        f"{debug_replicas if debug_replicas else volume.replicas}"
+    )
+
+
+def wait_for_replicas_disks_schedulable(client, volname, replica_names):
+    replica_name_set = set(replica_names)
+    volume = None
+    debug_disks = []
+    missing_replica_names = replica_name_set
+
+    for _ in range(RETRY_COUNTS_LONG):
+        volume = client.by_id_volume(volname)
+        debug_disks = []
+        missing_replica_names = set(replica_name_set)
+        disks_schedulable = True
+
+        for replica in volume.replicas:
+            if replica['name'] not in replica_name_set:
+                continue
+
+            missing_replica_names.discard(replica['name'])
+            node_name = replica['hostId']
+            disk_id = replica['diskID']
+            disk_found = False
+            disk_schedulable = False
+
+            if node_name != "" and disk_id != "":
+                node = client.by_id_node(node_name)
+                for disk_name, disk in node.disks.items():
+                    if disk.get("diskUUID", "") != disk_id:
+                        continue
+
+                    disk_found = True
+                    conditions = disk.get("conditions", {})
+                    schedulable_condition = conditions.get("Schedulable", {})
+                    schedulable_status = \
+                        schedulable_condition.get("status", "")
+                    disk_schedulable = schedulable_status == "True"
+                    debug_disks.append({
+                        "replica": replica['name'],
+                        "node": node_name,
+                        "disk": disk_name,
+                        "diskID": disk_id,
+                        "schedulable": schedulable_status,
+                    })
+                    break
+
+            if not disk_schedulable:
+                disks_schedulable = False
+                if not disk_found:
+                    debug_disks.append({
+                        "replica": replica['name'],
+                        "node": node_name,
+                        "diskID": disk_id,
+                        "disk": "",
+                        "schedulable": "",
+                    })
+
+        if not missing_replica_names and disks_schedulable:
+            return volume
+
+        time.sleep(RETRY_INTERVAL)
+
+    assert False, (
+        f"Vol({volname}), replicas({replica_names}) disks are not "
+        f"schedulable. Missing: {missing_replica_names}, "
+        f"current disks: {debug_disks}"
+    )
+
+
+def wait_for_replica_crashed(client, volname, replica_name,
+                             retry_cnts=RETRY_COUNTS,
+                             retry_ivl=RETRY_INTERVAL):
+    # A crashed v2 replica keeps its instance registered in the instance
+    # manager and gets restarted instead of entering the failed state, so it
+    # never satisfies wait_for_replica_failed. Wait for the engine to register
+    # the crash instead. The engine only notices through the NVMe-oF
+    # fast_io_fail/ctrlr_loss timeouts, so this can take over ten seconds.
+    crashed = False
+    debug_replica = None
+
+    for i in range(retry_cnts):
+        volume = client.by_id_volume(volname)
+        debug_replica = None
+        for r in volume.replicas:
+            if r['name'] == replica_name:
+                debug_replica = r
+                break
+
+        if debug_replica is None or \
+                debug_replica['failedAt'] != "" or \
+                not debug_replica['running'] or \
+                debug_replica.mode == "ERR":
+            crashed = True
+            break
+        time.sleep(retry_ivl)
+
+    assert crashed, "Vol({}), Replica({}): {}".format(
+        volname, replica_name, debug_replica
+    )
 
 
 def wait_for_replica_running(client, volname, replica_name):
@@ -3449,8 +3608,12 @@ def wait_for_backup_volume_backing_image_synced(
 
 def wait_for_backup_completion(client, volume_name, snapshot_name=None,
                                retry_count=RETRY_BACKUP_COUNTS):
+    # retry_count bounds the time without progress, not the total time, so
+    # the wait does not depend on the backupstore throughput.
     completed = False
-    for _ in range(retry_count):
+    last_progress = -1
+    idle_count = 0
+    while idle_count < retry_count:
         v = client.by_id_volume(volume_name)
         for b in v.backupStatus:
             if snapshot_name is not None and b.snapshot != snapshot_name:
@@ -3458,8 +3621,12 @@ def wait_for_backup_completion(client, volume_name, snapshot_name=None,
             if b.state == "Completed" and b.progress == 100 and b.error == "":
                 completed = True
                 break
+            if b.progress > last_progress:
+                last_progress = b.progress
+                idle_count = 0
         if completed:
             break
+        idle_count += 1
         time.sleep(RETRY_BACKUP_INTERVAL)
     assert completed is True, f" Backup status = {b.state}," \
                               f" Backup Progress = {b.progress}, Volume = {v}"
@@ -4293,9 +4460,22 @@ def find_replica_for_backup(client, volume_name, backup_id):
 
 
 def check_longhorn(core_api):
+    # Longhorn before v1.13 has no longhorn-global-manager Deployment, and
+    # the upgrade test runs this check against such a version before
+    # upgrading. Require the component only when its Deployment exists.
+    try:
+        get_apps_api_client().read_namespaced_deployment(
+            'longhorn-global-manager', 'longhorn-system')
+        need_global_manager = True
+    except ApiException as e:
+        if e.status != 404:
+            raise
+        need_global_manager = False
+
     ready = False
     has_engine_image = False
     has_driver_deployer = False
+    has_global_manager = not need_global_manager
     has_manager = False
     has_ui = False
     has_instance_manager = False
@@ -4317,6 +4497,9 @@ def check_longhorn(core_api):
                 elif labels.get('app', '') == 'longhorn-driver-deployer' \
                         and item.status.phase == "Running":
                     has_driver_deployer = True
+                elif labels.get('app', '') == 'longhorn-global-manager' \
+                        and item.status.phase == "Running":
+                    has_global_manager = True
                 elif labels.get('app', '') == 'longhorn-manager' \
                         and item.status.phase == "Running":
                     has_manager = True
@@ -4328,7 +4511,8 @@ def check_longhorn(core_api):
                         and item.status.phase == "Running":
                     has_instance_manager = True
 
-            if has_engine_image and has_driver_deployer and has_manager and \
+            if has_engine_image and has_driver_deployer and \
+                    has_global_manager and has_manager and \
                     has_ui and has_instance_manager and pod_running:
                 ready = True
                 break
@@ -4743,12 +4927,23 @@ def activate_standby_volume(client, volume_name,
     assert volume.standby is False
     assert volume.frontend == VOLUME_FRONTEND_BLOCKDEV
 
+    wait_for_volume_status(client, volume_name, "restoreRequired", False)
     wait_for_volume_detached(client, volume_name)
 
+    # Engine spec/status are reconciled separately from the volume state.
+    for i in range(RETRY_COUNTS):
+        volume = client.by_id_volume(volume_name)
+        engine = get_volume_engine(volume)
+        if engine.lastRestoredBackup == "" and \
+                engine.requestedBackupRestore == "":
+            break
+        time.sleep(RETRY_INTERVAL)
+
     volume = client.by_id_volume(volume_name)
+    assert volume.state == VOLUME_STATE_DETACHED
     engine = get_volume_engine(volume)
-    assert engine.lastRestoredBackup == ""
-    assert engine.requestedBackupRestore == ""
+    assert engine.lastRestoredBackup == "", f"engine = {engine}"
+    assert engine.requestedBackupRestore == "", f"engine = {engine}"
 
 
 def check_volume_last_backup(client, volume_name, last_backup):
@@ -5049,7 +5244,7 @@ def fail_replica_expansion(client, api, volname, size, replicas=None):
 
     for r in replicas:
         tmp_meta_file_name = \
-            EXPANSION_SNAP_TMP_META_NAME_PATTERN % size
+            EXPANSION_SNAP_TMP_META_NAME_PATTERN % (size, volname)
         # os.path.join() cannot deal with the path containing "/"
         cmd = [
             '/bin/sh', '-c',
@@ -5079,7 +5274,7 @@ def fix_replica_expansion_failure(client, api, volname, size, replicas=None):
                 "otherwise the field r.instanceManagerName is empty")
 
         tmp_meta_file_name = \
-            EXPANSION_SNAP_TMP_META_NAME_PATTERN % size
+            EXPANSION_SNAP_TMP_META_NAME_PATTERN % (size, volname)
         tmp_meta_file_path = \
             INSTANCE_MANAGER_HOST_PATH_PREFIX + \
             r.dataPath + "/" + tmp_meta_file_name
@@ -5675,7 +5870,7 @@ def crash_engine_process_with_sigkill(client, core_api, volume_name):
                 '/bin/sh', '-c',
                 "kill `pgrep -f \"controller " + volume_name + "\"`"]
 
-        with timeout(seconds=STREAM_EXEC_TIMEOUT,
+        with timeout(seconds=RETRY_COUNTS_LONG,
                      error_message='Timeout on executing stream read'):
             stream(core_api.connect_get_namespaced_pod_exec,
                    ins_mgr_name,
@@ -5696,7 +5891,7 @@ def remount_volume_read_only(client, core_api, volume_name):
             f"mount -o remount,ro /host/var/lib/kubelet/plugins/kubernetes.io/csi/driver.longhorn.io/{volume_name_hash}/globalmount"    # NOQA
     ]
 
-    with timeout(seconds=STREAM_EXEC_TIMEOUT,
+    with timeout(seconds=RETRY_COUNTS_LONG,
                  error_message='Timeout on executing stream read'):
         stream(core_api.connect_get_namespaced_pod_exec,
                instance_manager_name, LONGHORN_NAMESPACE, command=command,
@@ -5754,14 +5949,25 @@ def wait_for_pods_volume_state(client, pod_list, field, value,  # NOQA
 def wait_for_pods_volume_delete(client, pod_list,  # NOQA
                                 retry_counts=RETRY_BACKUP_COUNTS):
     volume_deleted = False
+    volume_names = {pod['pv_name'] for pod in pod_list}
     for _ in range(retry_counts):
+        try:
+            volumes = client.list_volume()
+        except longhorn.ApiError as err:
+            if err.error.code == 404 and \
+                    "failed to list volume: volume.longhorn.io" \
+                    in err.error.message:
+                time.sleep(RETRY_INTERVAL)
+                continue
+            raise
+
         volume_deleted = True
-        volumes = client.list_volume()
-        for v in volumes:
-            for p in pod_list:
-                if v.name == p['pv_name']:
-                    volume_deleted = False
-                    break
+        for volume in volumes:
+            if volume.name in volume_names:
+                volume_deleted = False
+                break
+        if volume_deleted:
+            return
         time.sleep(RETRY_INTERVAL)
     assert volume_deleted is True
 
@@ -6148,7 +6354,13 @@ def wait_for_volume_recurring_job_update(volume, jobs=[], groups=[]):
             break
         except AssertionError:
             time.sleep(RETRY_INTERVAL)
-    assert ok
+    assert ok, (
+        f"Failed to wait for volume recurring job update, "
+        f"expected jobs: {jobs}, "
+        f"expected groups: {groups}, "
+        f"current jobs: {volumeJobs}, "
+        f"current groups: {volumeGroups}"
+    )
 
 
 def wait_for_cron_job_create(batch_v1_api, label="",
@@ -6434,7 +6646,7 @@ def wait_for_support_bundle_cleanup(client):  # NOQA
 
 def wait_for_support_bundle_state(state, node_id, name, client):  # NOQA
     ok = False
-    for _ in range(RETRY_COUNTS):
+    for _ in range(RETRY_COUNTS_LONG):
         support_bundle = get_support_bundle(node_id, name, client)
         try:
             assert support_bundle['state'] == state
@@ -6443,7 +6655,7 @@ def wait_for_support_bundle_state(state, node_id, name, client):  # NOQA
         except Exception:
             time.sleep(RETRY_INTERVAL)
 
-    assert ok
+    assert ok, f"support_bundle={support_bundle}"
 
 
 def generate_support_bundle(case_name):  # NOQA

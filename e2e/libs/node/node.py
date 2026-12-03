@@ -1,3 +1,4 @@
+import json
 import time
 import re
 import os
@@ -13,11 +14,13 @@ from utility.utility import get_longhorn_client
 from utility.utility import get_retry_count_and_interval
 from utility.utility import logging
 from utility.utility import subprocess_exec_cmd
+from utility.utility import pod_exec
+from workload.pod import list_pods
 from node_exec import NodeExec
 
 class Node:
 
-    DEFAULT_DISK_PATH = "/var/lib/longhorn"
+    DEFAULT_DISK_PATH = "/var/lib/longhorn/"
     WINDOWS_DEFAULT_DISK_PATH = r"C:\var\lib\longhorn"
     DEFAULT_VOLUME_PATH = "/dev/longhorn/"
 
@@ -25,10 +28,26 @@ class Node:
     control_plane_nodes = None
     worker_nodes = None
 
+    # node name -> resolved block disk path, shared across Node instances so
+    # the path is resolved only once per node for the whole test run
+    block_disk_paths = {}
+
     def __init__(self):
         if not Node.all_nodes:
             self.init_node_list()
         self.retry_count, self.retry_interval = get_retry_count_and_interval()
+
+    @staticmethod
+    def _normalize_path(path):
+        # Disk paths may or may not have a trailing slash (e.g. "/var/lib/longhorn"
+        # vs "/var/lib/longhorn/"). Normalize by stripping any trailing slash(es)
+        # so path comparisons are reliable regardless of formatting.
+        if not path:
+            return path
+        return path.rstrip('/')
+
+    def _is_default_disk_path(self, path):
+        return self._normalize_path(path) == self._normalize_path(self.DEFAULT_DISK_PATH)
 
     def mount_disk(self, disk_name, node_name):
         mount_path = os.path.join(self.DEFAULT_DISK_PATH, disk_name)
@@ -49,7 +68,18 @@ class Node:
                 node = node.diskUpdate(disks=disks)
                 self.wait_for_disk_update(node_name, len(disks), wait)
                 return node
+            except AssertionError:
+                # wait_for_disk_update already retried internally for the
+                # full retry budget, so retrying it again here would just
+                # multiply the total wait time without any benefit.
+                raise
             except Exception as e:
+                if "duplicate disk paths" in str(e):
+                    # A disk with the same path is already present on the
+                    # node, so the intended disk is effectively already added.
+                    # Treat this as success instead of retrying or failing.
+                    logging(f"Disk path already exists on node {node_name}: {e}")
+                    return get_longhorn_client().by_id_node(node_name)
                 logging(f"Failed to update node {node_name} disk: {e}")
             time.sleep(self.retry_interval)
         assert False, f"Failed to update node {node_name} disk {disks}"
@@ -94,6 +124,11 @@ class Node:
                 self.update_disks(node_name, disks, wait)
                 added = True
                 break
+            except AssertionError:
+                # update_disks/wait_for_disk_update already retried
+                # internally for the full retry budget, so retrying again
+                # here would just multiply the total wait time.
+                raise
             except Exception as e:
                 logging(f"Adding disk {disk} to node {node_name} error: {e}")
             time.sleep(self.retry_interval)
@@ -191,12 +226,38 @@ class Node:
         if block_disk_deleted:
             time.sleep(30)
 
-    def set_node_disks_tags(self, node_name, tags):
+    def set_disk_tags(self, node_name, disk_name=None, tags=None):
+        if tags is None:
+            tags = []
         node = get_longhorn_client().by_id_node(node_name)
-        for disk_name, disk in iter(node.disks.items()):
-            logging(f"Setting tags {tags} to node {node_name} disk {disk_name}")
-            disk.tags = list(tags)
+        disk_found = False
+        for name, disk in iter(node.disks.items()):
+            if disk_name is None or name == disk_name or disk.path == disk_name:
+                logging(f"Setting tags {tags} to node {node_name} disk {name}")
+                disk.tags = list(tags)
+                disk_found = True
+                if disk_name is not None:
+                    break
+        if disk_name is not None:
+            assert disk_found, f"Disk {disk_name} not found on node {node_name}: {list(node.disks.keys())}"
         self.update_disks(node_name, node.disks)
+
+    def set_node_disks_tags(self, node_name, tags=None):
+        self.set_disk_tags(node_name, disk_name=None, tags=tags)
+
+    def get_default_block_disk_name(self, node_name):
+        node = get_longhorn_client().by_id_node(node_name)
+        if DEFAULT_BLOCK_DISK_NAME in node.disks and node.disks[DEFAULT_BLOCK_DISK_NAME].diskType == "block":
+            return DEFAULT_BLOCK_DISK_NAME
+        for disk_name, disk in node.disks.items():
+            if disk.diskType == "block" and not disk.path.startswith("/dev/longhorn"):
+                return disk_name
+        assert False, f"No default block disk found on node {node_name}"
+
+    def get_default_disk_name(self, node_name, data_engine="v1"):
+        if data_engine == "v2":
+            return self.get_default_block_disk_name(node_name)
+        return self.get_default_file_system_disk_name(node_name)
 
     def is_accessing_node_by_index(self, node):
         p = re.compile(r'node (\d)')
@@ -206,6 +267,9 @@ class Node:
             return None
 
     def get_node_by_index(self, index, role="worker"):
+        # If the index is not numeric, it is already a node name, return it directly.
+        if not str(index).isdigit():
+            return index
         nodes = self.list_node_names_by_role(role)
         return nodes[int(index)]
 
@@ -224,6 +288,12 @@ class Node:
     def get_node_cpu_cores(self, node_name):
         node = self.get_node_by_name(node_name)
         return node.status.capacity['cpu']
+
+    def get_node_label_value(self, node_name, label_key):
+        core_api = client.CoreV1Api()
+        node = core_api.read_node(node_name)
+        node_labels = node.metadata.labels or {}
+        return node_labels.get(label_key, '')
 
     def get_node_total_memory(self, node_name):
         node = self.get_node_by_name(node_name)
@@ -277,12 +347,15 @@ class Node:
         )
         Node.control_plane_nodes = sorted(filter_nodes(nodes, condition))
 
-        def has_no_schedule_taint(node):
-            if not node.spec.taints:
-                return False
-            return any(taint.effect == "NoSchedule" for taint in node.spec.taints)
+        ROLE_TAINT_KEYS = {
+            "node-role.kubernetes.io/etcd",
+            "node-role.kubernetes.io/control-plane",
+        }
 
-        Node.worker_nodes = sorted([node.metadata.name for node in nodes if not has_no_schedule_taint(node)])
+        def has_role_taint(node):
+            return any(taint.key in ROLE_TAINT_KEYS for taint in (node.spec.taints or []))
+
+        Node.worker_nodes = sorted([node.metadata.name for node in nodes if not has_role_taint(node)])
 
     def set_node(self, node_name: str, allowScheduling: bool, evictionRequested: bool) -> object:
         for _ in range(self.retry_count):
@@ -374,7 +447,7 @@ class Node:
         node = get_longhorn_client().by_id_node(node_name)
 
         for disk_name, disk in iter(node.disks.items()):
-            if disk.path == self.DEFAULT_DISK_PATH:
+            if self._is_default_disk_path(disk.path):
                 disk.allowScheduling = allowScheduling
         self.update_disks(node_name, node.disks)
 
@@ -382,7 +455,7 @@ class Node:
         node = get_longhorn_client().by_id_node(node_name)
 
         for disk_name, disk in iter(node.disks.items()):
-            if disk.path == self.DEFAULT_DISK_PATH:
+            if self._is_default_disk_path(disk.path):
                 disk.evictionRequested = evictionRequested
         self.update_disks(node_name, node.disks)
 
@@ -573,7 +646,7 @@ class Node:
     def get_default_file_system_disk_name(self, node_name):
         node = get_longhorn_client().by_id_node(node_name)
         for disk_name, disk in iter(node.disks.items()):
-            if disk.path == self.DEFAULT_DISK_PATH:
+            if self._is_default_disk_path(disk.path):
                 return disk_name
         assert False, f"no disk no {node_name} use disk path {self.DEFAULT_DISK_PATH}"
 
@@ -629,6 +702,36 @@ class Node:
         node = get_longhorn_client().by_id_node(node_name)
         return node["disks"][disk_name]["conditions"]["Ready"]["reason"] == "DiskFilesystemChanged"
 
+    def get_disk_condition(self, node_name, disk_name, condition_type):
+        node = get_longhorn_client().by_id_node(node_name)
+        return node["disks"][disk_name]["conditions"][condition_type]
+
+    def wait_for_disk_condition(self, node_name, disk_name, condition_type, status, reason=None):
+        condition = None
+        for i in range(self.retry_count):
+            try:
+                condition = self.get_disk_condition(node_name, disk_name, condition_type)
+                if condition["status"] == status and (reason is None or condition["reason"] == reason):
+                    return
+            except Exception as e:
+                logging(f"Getting disk {disk_name} {condition_type} condition on node {node_name} failed: {e}")
+            logging(f"Waiting for disk {disk_name} on node {node_name} {condition_type} condition to be {status} "
+                    f"with reason {reason} ... ({i}), current condition: {condition}")
+            time.sleep(self.retry_interval)
+        assert False, f"Disk {disk_name} on node {node_name} {condition_type} condition did not become {status} with reason {reason}: {condition}"
+
+    def check_disk_uuid_unchanged(self, node_name, disk_name, expected_uuid):
+        uuid = self.get_disk_uuid(node_name, disk_name)
+        assert uuid == expected_uuid, f"Disk {disk_name} on node {node_name} uuid changed from {expected_uuid} to {uuid}"
+
+    def wait_for_disk_path_kept_empty(self, node_name, disk_path, keep_rounds=constant.DISK_UNSCHEDULABLE_KEEP_ROUNDS):
+        """Longhorn must not write a disk config or replicas directory into an unmounted data path."""
+        for i in range(keep_rounds):
+            content = NodeExec(node_name).issue_cmd(f"ls -A {disk_path}")
+            logging(f"Checking disk path {disk_path} on node {node_name} stays empty ... ({i}), content: '{content}'")
+            assert not content.strip(), f"Unexpected content in unmounted disk path {disk_path} on node {node_name}: {content}"
+            time.sleep(self.retry_interval)
+
     def is_disk_unschedulable(self, node_name, disk_name):
         node = get_longhorn_client().by_id_node(node_name)
         return node["disks"][disk_name]["conditions"]["Schedulable"]["status"] == "False"
@@ -638,7 +741,7 @@ class Node:
 
         disks = {}
         for disk_name, disk in iter(node.disks.items()):
-            if disk.path == self.DEFAULT_DISK_PATH:
+            if self._is_default_disk_path(disk.path):
                 logging(f"Deleting disk {disk_name} (path={disk.path}) from node {node_name}")
                 continue
             logging(f"Keeping disk {disk_name} (path={disk.path}) on node {node_name}")
@@ -648,7 +751,7 @@ class Node:
     def get_default_disk_uuid_on_node(self, node_name):
         node = get_longhorn_client().by_id_node(node_name)
         for disk_name, disk in iter(node.disks.items()):
-            if disk.path == self.DEFAULT_DISK_PATH:
+            if self._is_default_disk_path(disk.path):
                 return self.get_disk_uuid(node_name, disk_name)
         assert False, f"No disk is using path {self.DEFAULT_DISK_PATH}"
 
@@ -725,3 +828,104 @@ class Node:
         logging(f"Removing directory {dir_path} on node {node_name}")
         cmd = f"rm -rf {dir_path}"
         NodeExec(node_name).issue_cmd(cmd)
+
+    def get_default_block_disk_path(self, node_name, disk_path):
+        # Prefer the /dev/disk/by-id symlink of the block device since it is stable.
+        # A BDF path is used as is. Fall back to disk_path if no valid symlink can be found.
+        if self.is_bdf_disk_path(disk_path):
+            return disk_path
+
+        cached_path = Node.block_disk_paths.get(node_name)
+        if cached_path:
+            logging(f"Using cached block disk path {cached_path} for node {node_name}")
+            return cached_path
+
+        cmd = (f'[ -d /dev/disk/by-id ] && for f in /dev/disk/by-id/*; do '
+               f'[ "$(readlink -f "$f")" = "$(readlink -f {disk_path})" ] && echo "$f" && break; done; true')
+        try:
+            by_id_path = str(NodeExec(node_name).issue_cmd(cmd)).strip()
+        except Exception as e:
+            logging(f"Failed to get by-id path of {disk_path} on node {node_name}: {e}")
+            by_id_path = ""
+
+        if not re.fullmatch(r"/dev/disk/by-id/\S+", by_id_path):
+            return disk_path
+        Node.block_disk_paths[node_name] = by_id_path
+        return by_id_path
+
+    def is_bdf_disk_path(self, disk_path):
+        return re.match(constant.BDF_PATTERN, str(disk_path)) is not None
+
+    def get_v2_instance_manager_pod_name(self, node_name):
+        label_selector = f"longhorn.io/component=instance-manager,longhorn.io/data-engine=v2,longhorn.io/node={node_name}"
+        pods = list_pods(constant.LONGHORN_NAMESPACE, label_selector)
+        running_pods = [pod for pod in pods if pod.status.phase == "Running" and pod.metadata.deletion_timestamp is None]
+        assert len(running_pods) > 0, f"Failed to find a running v2 instance manager pod on node {node_name}"
+        return running_pods[0].metadata.name
+
+    def get_disk_device_driver(self, node_name, bdf):
+        """Return the PCI driver the device is currently bound to, e.g. nvme or vfio-pci."""
+        pod_name = self.get_v2_instance_manager_pod_name(node_name)
+        output = pod_exec(pod_name, constant.LONGHORN_NAMESPACE, f"{constant.SPDK_SETUP_SCRIPT} disk-status {bdf}")
+        matched = re.search(r"\{.*\}", output, re.S)
+        assert matched, f"Failed to get the disk status of {bdf} on node {node_name}: {output}"
+        return json.loads(matched.group(0)).get("driver", "")
+
+    def is_disk_device_detached_from_kernel_driver(self, node_name, bdf):
+        """An interrupted bind leaves the device on a userspace driver, or on no
+        driver at all when the userspace bind failed after the kernel driver was
+        already released. Both states hide the block device from the kernel."""
+        driver = self.get_disk_device_driver(node_name, bdf)
+        return driver.replace("-", "_") in constant.USERSPACE_PCI_DRIVERS or \
+            driver in ("", constant.NO_PCI_DRIVER)
+
+    def bind_disk_device_to_userspace_driver(self, node_name, bdf):
+        """Simulate a disk creation that was interrupted after binding the device."""
+        pod_name = self.get_v2_instance_manager_pod_name(node_name)
+        logging(f"Binding device {bdf} on node {node_name} to a userspace PCI driver")
+        # The bind mode only rebinds the device, unlike the default config mode which
+        # also reallocates hugepages underneath the running SPDK target.
+        pod_exec(pod_name, constant.LONGHORN_NAMESPACE,
+                 f"PCI_ALLOWED={bdf} DRIVER_OVERRIDE=vfio-pci {constant.SPDK_SETUP_SCRIPT} bind")
+        self.wait_for_disk_device_detached_from_kernel_driver(node_name, bdf)
+
+    def unbind_disk_device_from_userspace_driver(self, node_name, bdf):
+        pod_name = self.get_v2_instance_manager_pod_name(node_name)
+        logging(f"Unbinding device {bdf} on node {node_name} from its userspace PCI driver")
+        pod_exec(pod_name, constant.LONGHORN_NAMESPACE, f"{constant.SPDK_SETUP_SCRIPT} unbind {bdf}")
+
+    def wait_for_disk_device_detached_from_kernel_driver(self, node_name, bdf):
+        for i in range(self.retry_count):
+            logging(f"Waiting for device {bdf} on node {node_name} detached from its kernel driver ... ({i})")
+            if self.is_disk_device_detached_from_kernel_driver(node_name, bdf):
+                return
+            time.sleep(self.retry_interval)
+        assert False, f"Device {bdf} on node {node_name} is still driven by the kernel: {self.get_disk_device_driver(node_name, bdf)}"
+
+    def wait_for_disk_device_released(self, node_name, bdf):
+        for i in range(self.retry_count):
+            driver = self.get_disk_device_driver(node_name, bdf)
+            logging(f"Waiting for device {bdf} on node {node_name} released back to its kernel driver, current driver = {driver} ... ({i})")
+            if not self.is_disk_device_detached_from_kernel_driver(node_name, bdf):
+                return
+            time.sleep(self.retry_interval)
+        assert False, f"Device {bdf} on node {node_name} is not driven by the kernel, current driver {self.get_disk_device_driver(node_name, bdf)}"
+
+    def is_disk_schedulable(self, node_name, disk_name):
+        node = get_longhorn_client().by_id_node(node_name)
+        disk = node["disks"].get(disk_name)
+        if disk is None:
+            return False
+        conditions = disk["conditions"]
+        return conditions["Ready"]["status"] == "True" and conditions["Schedulable"]["status"] == "True"
+
+    def wait_for_disk_schedulable(self, node_name, disk_name):
+        for i in range(self.retry_count):
+            logging(f"Waiting for disk {disk_name} on node {node_name} ready and schedulable ... ({i})")
+            try:
+                if self.is_disk_schedulable(node_name, disk_name):
+                    return
+            except Exception as e:
+                logging(f"Getting disk {disk_name} on node {node_name} failed: {e}")
+            time.sleep(self.retry_interval)
+        assert False, f"Disk {disk_name} on node {node_name} is not ready and schedulable: {get_longhorn_client().by_id_node(node_name)['disks']}"

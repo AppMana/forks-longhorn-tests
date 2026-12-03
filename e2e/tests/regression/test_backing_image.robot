@@ -16,6 +16,7 @@ Resource    ../keywords/host.resource
 Resource    ../keywords/k8s.resource
 Resource    ../keywords/storageclass.resource
 Resource    ../keywords/persistentvolumeclaim.resource
+Resource    ../keywords/workload.resource
 
 Suite Setup    Skip If    '${DATA_ENGINE}' == 'v2'    reason=v2 data engine doesn't support backing image
 
@@ -63,6 +64,22 @@ Test Backup Backing Image
     When Create backup backing image bi-backup for backing image bi
     Then Wait for backing image backup for backing image bi ready
 
+Test Backing image With Invalid URL Scheme
+    [Documentation]    Issue: https://github.com/rancher/suse-storage-mgmt/issues/149
+    Run Keyword And Expect Error    *invalid download URL scheme*    Create backing image bi-test    url=httpsinvalid://longhorn-backing-image.s3-us-west-1.amazonaws.com/parrot.qcow2
+    Run Keyword And Expect Error    *invalid download URL scheme*    Create backing image bi-test    url=file:///etc/passwd
+    Run Keyword And Expect Error    *invalid download URL scheme*    Create backing image bi-test    url=ftp://example.com/image.img
+    Run Keyword And Expect Error    *invalid URI for request*    Create backing image bi-test    url=example.com/image.img
+    Run Keyword And Expect Error    *invalid download URL scheme*    Create backing image bi-test    url=//example.com/image.img
+    Run Keyword And Expect Error    *must not target a loopback address*    Create backing image bi-test    url=http://127.0.0.1/metadata
+    Run Keyword And Expect Error    *must not target a loopback address*    Create backing image bi-test    url=http://0.0.0.0/metadata
+    Run Keyword And Expect Error    *must not target a loopback address*    Create backing image bi-test    url=http://localhost/metadata
+    Run Keyword And Expect Error    *must not target a loopback address*    Create backing image bi-test    url=http://[::1]/path
+    Create backing image bi-test    url=https://cloud-images.ubuntu.com/minimal/releases/noble/release/ubuntu-24.04-minimal-cloudimg-amd64.img
+    Run Keyword And Expect Error    *invalid download URL scheme*    Update backing image bi-test sourceParameters to {"url":"file:///etc/passwd"}
+    Run Keyword And Expect Error    *must not target a loopback address*    Update backing image bi-test sourceParameters to {"url":"http://127.0.0.1/metadata"}
+    Run Keyword And Expect Error    *download URL is not provided*    Update backing image bi-test sourceParameters to {"url":""}
+
 Test Backing Image Download Timeout
     [Documentation]    Test the backing image context timeout is enlarged to 30 sec
     ...                Issue: https://github.com/longhorn/longhorn/issues/11309
@@ -85,6 +102,7 @@ Test Backing Image Download Timeout
     And Wait for volume 0 healthy
 
 Test Evict Two Replicas Volume With Backing Image
+    [Tags]    coretest
     [Documentation]    Validates that the Longhorn manager does not restart when evicting a replica
     ...                of a volume created from a backing image
     ...
@@ -104,6 +122,7 @@ Test Evict Two Replicas Volume With Backing Image
     And Check longhorn manager pods not restarted after test start
 
 Test backing image handle node disk deleting events
+    [Tags]    coretest
     [Documentation]   Validates that the backing image manager and backing image disk files
     ...               are removed after a broken disk is removed from Longhorn node.
     ...
@@ -147,6 +166,7 @@ Test backing image download to local
     And Check downloaded backing image bi data matches source backingimage
 
 Test Node ID Change During Backing Image Creation
+    [Tags]    service-restart
     [Documentation]    Validate node ID of backing image data source node changed when new node added
     ...    1. Delete longohorn node 0
     ...    2. Download a large backing image
@@ -155,17 +175,15 @@ Test Node ID Change During Backing Image Creation
     ...    5. No error log "but the pod became not ready" in longhorn manager log
     ...
     ...    Issue: https://github.com/longhorn/longhorn/issues/4887
-    When Get test start time
-    And Disable node 0 scheduling
-    And Evict node 0
-    And Delete Longhorn node 0
+    Given Get test start time
+    And Delete node 0
+    And Wait for Longhorn node 0 down
+    And Wait for Longhorn DaemonSet longhorn-manager pod on node 0 deleted
 
     When Create backing image bi-large    url=https://cchien-backing-image.s3.us-west-1.amazonaws.com/400MB.qcow2    minNumberOfCopies=1
     And Download backing image bi-large    is_async=${True}
-    Then Add Longhorn node 0 back
+    Then Restart kubelet on node 0
     And Wait for Longhorn node 0 up
-    And Enable node 0 scheduling
-    And Unevict evicted nodes
 
     When Wait backing image bi-large download complete
     Then Check backing image bi-large download file checksum matches
@@ -206,7 +224,7 @@ Test Reduce Backing Image Min Number Of Copies
     And Create backing image bi    url=https://longhorn-backing-image.s3-us-west-1.amazonaws.com/parrot.qcow2    minNumberOfCopies=3
     And Wait for disk file status of backing image bi are expected    expected_ready_count=3
 
-    When Update backing image bi min number of copies to 1
+    When Update backing image bi minNumberOfCopies to 1
     And Wait for disk file status of backing image bi are expected    expected_ready_count=1
 
     Then Run command and expect output

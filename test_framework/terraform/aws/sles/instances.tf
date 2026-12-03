@@ -24,6 +24,10 @@ resource "aws_instance" "lh_aws_instance_controlplane" {
     volume_size = var.block_device_size_controlplane
   }
 
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
+
   key_name = aws_key_pair.lh_aws_pair_key.key_name
 
   user_data = var.k8s_distro_name == "k3s" ? data.template_file.provision_k3s_server.rendered : data.template_file.provision_rke2_server.rendered
@@ -62,6 +66,10 @@ resource "aws_instance" "lh_aws_instance_worker" {
     delete_on_termination = true
     volume_size = var.block_device_size_worker
   } 
+
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
 
   key_name = aws_key_pair.lh_aws_pair_key.key_name
 
@@ -132,7 +140,7 @@ resource "null_resource" "rsync_kubeconfig_file_k3s" {
     inline = [
       "cloud-init status --wait",
       "if [ \"`cloud-init status | grep error`\" ]; then sudo cat /var/log/cloud-init-output.log; fi",
-      "RETRY=0; MAX_RETRY=450; until([ -f /etc/rancher/k3s/k3s.yaml ] && [ `sudo /usr/local/bin/kubectl get node -o jsonpath='{.items[*].status.conditions}'  | jq '.[] | select(.type  == \"Ready\").status' | grep -ci true` -eq $((${var.lh_aws_instance_count_controlplane} + ${var.lh_aws_instance_count_worker})) ]); do echo \"waiting for k3s cluster nodes to be running\"; sleep 2; if [ $RETRY -eq $MAX_RETRY ]; then echo \"cluster nodes initialization timeout ...\"; sleep 86400; fi; RETRY=$((RETRY+1)); done"
+      "RETRY=0; MAX_RETRY=450; until([ -f /etc/rancher/k3s/k3s.yaml ] && sudo /usr/local/bin/kubectl get nodes >/dev/null 2>&1); do echo \"waiting for k3s cluster nodes to be running\"; sleep 2; if [ $RETRY -eq $MAX_RETRY ]; then echo \"cluster nodes initialization timeout ...\"; exit 1; fi; RETRY=$((RETRY+1)); done"
     ]
 
     connection {
@@ -146,11 +154,17 @@ resource "null_resource" "rsync_kubeconfig_file_k3s" {
   provisioner "local-exec" {
     command = <<EOT
     export K3S_SERVER_IP=$(
-        [ "${var.network_stack}" = "ipv6" ] && echo "[${aws_instance.lh_aws_instance_controlplane[0].ipv6_addresses[0]}]" || echo ${aws_eip.lh_aws_eip_controlplane[0].public_ip}
+        case "${var.network_stack}" in
+          ipv6|dual-stack-ipv6-first) echo "[${aws_instance.lh_aws_instance_controlplane[0].ipv6_addresses[0]}]" ;;
+          *) echo ${aws_eip.lh_aws_eip_controlplane[0].public_ip} ;;
+        esac
     )
 
     export LOCAL_IP=$(
-        [ "${var.network_stack}" = "ipv6" ] && echo "\[::1\]" || echo "127.0.0.1"
+        case "${var.network_stack}" in
+          ipv6|dual-stack-ipv6-first) echo "\[::1\]" ;;
+          *) echo "127.0.0.1" ;;
+        esac
     )
 
     rsync -aPvz --rsync-path="sudo rsync" -e "ssh -o StrictHostKeyChecking=no -l ec2-user -i ${var.aws_ssh_private_key_file_path}" "${aws_eip.lh_aws_eip_controlplane[0].public_ip}:/etc/rancher/k3s/k3s.yaml" . && \
@@ -185,10 +199,16 @@ resource "null_resource" "rsync_kubeconfig_file_rke2" {
   provisioner "local-exec" {
     command = <<EOT
     export RKE2_SERVER_IP=$(
-        [ "${var.network_stack}" = "ipv6" ] && echo "[${aws_instance.lh_aws_instance_controlplane[0].ipv6_addresses[0]}]" || echo ${aws_eip.lh_aws_eip_controlplane[0].public_ip}
+        case "${var.network_stack}" in
+          ipv6|dual-stack-ipv6-first) echo "[${aws_instance.lh_aws_instance_controlplane[0].ipv6_addresses[0]}]" ;;
+          *) echo ${aws_eip.lh_aws_eip_controlplane[0].public_ip} ;;
+        esac
     )
     export LOCAL_IP=$(
-        [ "${var.network_stack}" = "ipv6" ] && echo "\[::1\]" || echo "127.0.0.1"
+        case "${var.network_stack}" in
+          ipv6|dual-stack-ipv6-first) echo "\[::1\]" ;;
+          *) echo "127.0.0.1" ;;
+        esac
     )
     rsync -aPvz --rsync-path="sudo rsync" -e "ssh -o StrictHostKeyChecking=no -l ec2-user -i ${var.aws_ssh_private_key_file_path}" "${aws_eip.lh_aws_eip_controlplane[0].public_ip}:/etc/rancher/rke2/rke2.yaml" . && \
     sed -i "s#https://$LOCAL_IP:6443#https://$RKE2_SERVER_IP:6443#" rke2.yaml

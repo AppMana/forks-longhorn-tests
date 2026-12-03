@@ -24,6 +24,7 @@ modprobe uio
 modprobe uio_pci_generic
 modprobe vfio_pci
 modprobe nvme-tcp
+modprobe ublk_drv || echo "ublk_drv is not available on $(uname -r), skipping"
 modprobe dm_crypt
 touch /etc/modules-load.d/modules.conf
 cat > /etc/modules-load.d/modules.conf <<EOF
@@ -32,6 +33,7 @@ uio_pci_generic
 vfio_pci
 nvme-tcp
 dm_crypt
+ublk_drv
 EOF
 
 echo 1024 > /sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages
@@ -57,7 +59,9 @@ if [[ "${extra_block_device}" != true ]]; then
   fi
 fi
 
-if [[ "${network_stack}" == "ipv6" ]]; then
+ipv6_addr=$(ip -6 addr show scope global | awk '/inet6/ && !/fe80/ {print $2}' | cut -d/ -f1 | head -n1)
+
+if [[ "${network_stack}" == "ipv6" || "${network_stack}" == dual-stack-* ]]; then
   echo -e "net.ipv6.conf.eth0.accept_ra = 2\nnet.ipv6.conf.default.accept_ra = 2" | tee /etc/sysctl.d/99-ipv6.conf
   sysctl --system
   cat <<EOF > /etc/resolv.conf
@@ -69,6 +73,18 @@ EOF
   chattr +i /etc/resolv.conf || true
 fi
 
+case "${network_stack}" in
+  ipv6)
+    rke2_agent_public_ip="$ipv6_addr"
+    ;;
+  dual-stack-ipv4-first)
+    dual_stack_ip="$(hostname -I | awk '{print $1}'),$ipv6_addr"
+    ;;
+  dual-stack-ipv6-first)
+    dual_stack_ip="$ipv6_addr,$(hostname -I | awk '{print $1}')"
+    ;;
+esac
+
 curl -sfL https://get.rke2.io | INSTALL_RKE2_TYPE="agent" INSTALL_RKE2_VERSION="${rke2_version}" sh -
 
 mkdir -p /etc/rancher/rke2
@@ -76,7 +92,21 @@ mkdir -p /etc/rancher/rke2
 cat << EOF > /etc/rancher/rke2/config.yaml 
 server: ${rke2_server_url}
 token: ${rke2_cluster_secret}
+kubelet-arg:
+  - cpu-manager-policy=none
+  - reserved-cpus=0
 EOF
+
+if [[ "${network_stack}" == "ipv6" ]]; then
+  cat << EOF >> /etc/rancher/rke2/config.yaml
+node-ip: "$rke2_agent_public_ip"
+EOF
+elif [[ "${network_stack}" == dual-stack-* ]]; then
+  cat << EOF >> /etc/rancher/rke2/config.yaml
+node-ip: "$dual_stack_ip"
+node-external-ip: "$dual_stack_ip"
+EOF
+fi
 
 systemctl enable rke2-agent.service
 
@@ -93,6 +123,19 @@ EOF
 profile: "cis"
 kube-apiserver-arg:
   - 'service-account-extend-token-expiration=false'
+EOF
+fi
+
+if [[ -n "${registry_ip}" ]]; then
+  mkdir -p /etc/rancher/rke2
+  cat << EOF > /etc/rancher/rke2/registry-ca.crt
+${registry_ca}
+EOF
+  cat << EOF > /etc/rancher/rke2/registries.yaml
+configs:
+  "${registry_ip}":
+    tls:
+      ca_file: /etc/rancher/rke2/registry-ca.crt
 EOF
 fi
 

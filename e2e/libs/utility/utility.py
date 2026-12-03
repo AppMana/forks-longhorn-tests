@@ -126,16 +126,12 @@ def subprocess_exec_cmd(cmd, input=None, timeout=None, verbose=True):
         try:
             res = subprocess.check_output(cmd, input=input, timeout=timeout, shell=True, text=True, stderr=subprocess.STDOUT)
         except Exception as e:
-            logging(f"Executing command {cmd} error: {e}")
-            logging(f"Command output: {e.output}")
-            raise e
+            raise Exception(f"{e}, {getattr(e, 'output', None)}")
     elif isinstance(cmd, list):
         try:
             res = subprocess.check_output(cmd, input=input, timeout=timeout, text=True, stderr=subprocess.STDOUT)
         except Exception as e:
-            logging(f"Executing command {cmd} error: {e}")
-            logging(f"Command output: {e.output}")
-            raise e
+            raise Exception(f"{e}, {getattr(e, 'output', None)}")
     else:
         raise ValueError("Command must be a string or list")
 
@@ -166,7 +162,7 @@ def wait_for_cluster_ready():
     assert ready, f"expect cluster's ready but it isn't {resp}"
 
 
-def pod_exec(pod_name, namespace, cmd):
+def pod_exec(pod_name, namespace, cmd, container=None):
 
     core_api = client.CoreV1Api()
     exec_cmd = ['/bin/sh', '-c', cmd]
@@ -176,7 +172,9 @@ def pod_exec(pod_name, namespace, cmd):
                  error_message=f'Timeout on executing stream {pod_name} {cmd}'):
         output = stream(core_api.connect_get_namespaced_pod_exec,
                         pod_name,
-                        namespace, command=exec_cmd,
+                        namespace,
+                        command=exec_cmd,
+                        container=container,
                         stderr=True, stdin=False, stdout=True, tty=False)
         logging(f"Issued command: {cmd} on {pod_name} with result {output}")
         return output
