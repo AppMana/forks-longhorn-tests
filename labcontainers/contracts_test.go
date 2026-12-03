@@ -59,6 +59,32 @@ func TestLabcontainersTopologyIsolation(t *testing.T) {
 	if len(res["linux"].Disks) != 2 || len(res["windows"].Disks) != 1 {
 		t.Fatalf("expected dedicated Linux and Windows ReFS disks, got %+v", res)
 	}
+
+	multi := LonghornMultiNodeTopology("linux-vm:test", "windows-vm:test", "alpine:3.20", "/tmp/qual.iso", "/tmp/lh.iso")
+	if multi.Mgmt != nil {
+		t.Fatal("Multi-node Longhorn lab topology must not declare an implicit management or WAN network")
+	}
+	for _, node := range []string{"switch", "linux-1", "linux-2", "linux-3", "windows-1", "windows-2"} {
+		def := multi.Topology.Nodes[node]
+		if def == nil {
+			t.Fatalf("missing multi-node topology node %s", node)
+		}
+		if def.NetworkMode != "none" {
+			t.Fatalf("node %s has NetworkMode=%q; want \"none\"", node, def.NetworkMode)
+		}
+		if def.ImagePullPolicy != "Never" {
+			t.Fatalf("node %s has ImagePullPolicy=%q; want \"Never\"", node, def.ImagePullPolicy)
+		}
+	}
+	if len(multi.Topology.Links) != 5 {
+		t.Fatalf("expected 5 switch star links in multi-node topology, got %d", len(multi.Topology.Links))
+	}
+	multiSpecs := LonghornMultiNodeSpecs()
+	for _, vm := range []string{"linux-1", "linux-2", "linux-3", "windows-1", "windows-2"} {
+		if multiSpecs[vm] == nil || multiSpecs[vm].Control != "qga" {
+			t.Fatalf("expected QGA serial control on %s, got %+v", vm, multiSpecs[vm])
+		}
+	}
 }
 
 // TestManifestLinuxControlPlanePinning verifies that every workload in the
@@ -164,6 +190,9 @@ func TestWindowsManagerFirewallReconciliation(t *testing.T) {
 	if !strings.Contains(string(addonBytes), "LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES") {
 		t.Errorf("deploy/longhorn-windows-v1.yaml must configure LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES on longhorn-manager-windows")
 	}
+	if strings.Count(string(addonBytes), `C:\var\lib\k0s\kubelet\plugins_registry`) < 3 {
+		t.Errorf("deploy/longhorn-windows-v1.yaml must auto-detect k0s Windows kubelet root (C:\\var\\lib\\k0s\\kubelet) across csi-proxy, node-driver-registrar, and longhorn-csi-plugin")
+	}
 
 	valuesPath := filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1-values.yaml")
 	valuesBytes, err := os.ReadFile(valuesPath)
@@ -204,5 +233,21 @@ func TestDynamicDriverAndNodeControllerMixedOSSafety(t *testing.T) {
 	}
 	if !strings.Contains(string(nodeCtrlBytes), `isWindowsKubernetesNode(kubeNode) && nodeSelector[corev1.LabelOSStable] == "linux"`) {
 		t.Error("controller/node_controller.go must not exclude Windows V1 InstanceManagers when system-managed-components-node-selector sets kubernetes.io/os:linux")
+	}
+
+	for _, relPath := range []string{
+		filepath.Join("controller", "share_manager_controller.go"),
+		filepath.Join("controller", "recurring_job_controller.go"),
+		filepath.Join("controller", "support_bundle_controller.go"),
+		filepath.Join("controller", "backing_image_manager_controller.go"),
+		filepath.Join("controller", "backing_image_data_source_controller.go"),
+	} {
+		raw, err := os.ReadFile(filepath.Join(managerRepo, relPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), `linuxNodeSelector[corev1.LabelOSStable] = "linux"`) {
+			t.Errorf("%s must pin Linux-only system-managed pods to kubernetes.io/os=linux", relPath)
+		}
 	}
 }

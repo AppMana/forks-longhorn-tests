@@ -8,15 +8,31 @@ import (
 )
 
 const (
-	LinuxNodeIP   = "192.0.2.10"
-	WindowsNodeIP = "192.0.2.20"
-	DataSubnet    = "192.0.2.0/24"
-	PodCIDR       = "10.244.0.0/16"
-	ServiceCIDR   = "10.96.0.0/12"
+	LinuxNodeIP    = "192.0.2.10"
+	LinuxNode2IP   = "192.0.2.11"
+	LinuxNode3IP   = "192.0.2.12"
+	WindowsNodeIP  = "192.0.2.20"
+	WindowsNode2IP = "192.0.2.21"
+	DataSubnet     = "192.0.2.0/24"
+	PodCIDR        = "10.244.0.0/16"
+	ServiceCIDR    = "10.96.0.0/12"
 
 	LinuxStateDiskName = "k0s-state"
 	LinuxDataDiskName  = "lh-linux"
+	LinuxExtraDiskName = "lh-extra"
 	WindowsReFSDisk    = "lh-refs"
+)
+
+var (
+	MultiNodeLinuxNames   = []string{"linux-1", "linux-2", "linux-3"}
+	MultiNodeWindowsNames = []string{"windows-1", "windows-2"}
+	MultiNodeIPs          = map[string]string{
+		"linux-1":   LinuxNodeIP,
+		"linux-2":   LinuxNode2IP,
+		"linux-3":   LinuxNode3IP,
+		"windows-1": WindowsNodeIP,
+		"windows-2": WindowsNode2IP,
+	}
 )
 
 // LonghornLabTopology builds an isolated two-node mixed-OS topology with zero
@@ -76,5 +92,92 @@ func LonghornLabNodes() map[string]*labv1.NodeExtension {
 				{Name: WindowsReFSDisk, SizeBytes: 24 * gib},
 			},
 		},
+	}
+}
+
+// LonghornMultiNodeTopology builds an isolated 5-VM mixed-OS cluster
+// (3 Ubuntu 22.04 nodes + 2 Windows Server 2022 nodes) connected through an
+// isolated L2 Alpine bridge node with zero external network access.
+func LonghornMultiNodeTopology(linuxImage, windowsImage, switchImage, qualISO, longhornISO string) *core.Config {
+	if switchImage == "" {
+		switchImage = "alpine:3.20"
+	}
+	binds := []string{}
+	linuxQEMUArgs := "-drive file=/qualification.iso,format=raw,if=none,id=qualiso,readonly=on -device virtio-blk-pci,drive=qualiso,serial=lc-qualiso -drive file=/longhorn.iso,format=raw,if=none,id=lhiso,readonly=on -device virtio-blk-pci,drive=lhiso,serial=lc-lhiso"
+	windowsQEMUArgs := "-device virtio-scsi-pci,id=vscsi0 -drive file=/qualification.iso,format=raw,if=none,id=qualiso,readonly=on -device scsi-cd,bus=vscsi0.0,drive=qualiso -drive file=/longhorn.iso,format=raw,if=none,id=lhiso,readonly=on -device scsi-cd,bus=vscsi0.0,drive=lhiso"
+	if qualISO != "" && longhornISO != "" {
+		binds = []string{
+			qualISO + ":/qualification.iso:ro",
+			longhornISO + ":/longhorn.iso:ro",
+		}
+	}
+	vm := func(image, memMB, smp, extraArgs string) *types.NodeDefinition {
+		return &types.NodeDefinition{
+			Kind:            "generic_vm",
+			Image:           image,
+			NetworkMode:     "none",
+			ImagePullPolicy: "Never",
+			Binds:           binds,
+			Env: map[string]string{
+				"QEMU_MEMORY":          memMB,
+				"QEMU_SMP":             smp,
+				"QEMU_ADDITIONAL_ARGS": extraArgs,
+			},
+		}
+	}
+	return &core.Config{
+		Topology: &types.Topology{
+			Nodes: map[string]*types.NodeDefinition{
+				"switch": {
+					Kind:            "linux",
+					Image:           switchImage,
+					NetworkMode:     "none",
+					ImagePullPolicy: "Never",
+				},
+				"linux-1":   vm(linuxImage, "8192", "6", linuxQEMUArgs),
+				"linux-2":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
+				"linux-3":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
+				"windows-1": vm(windowsImage, "12288", "8", windowsQEMUArgs),
+				"windows-2": vm(windowsImage, "12288", "8", windowsQEMUArgs),
+			},
+			Links: []*links.LinkDefinition{
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"linux-1:eth1", "switch:eth1"}}},
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"linux-2:eth1", "switch:eth2"}}},
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"linux-3:eth1", "switch:eth3"}}},
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"windows-1:eth1", "switch:eth4"}}},
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"windows-2:eth1", "switch:eth5"}}},
+			},
+		},
+	}
+}
+
+// LonghornMultiNodeSpecs declares serial QGA guest control plus dedicated
+// virtio storage disks across all 5 Linux and Windows VMs.
+func LonghornMultiNodeSpecs() map[string]*labv1.NodeExtension {
+	const gib = uint64(1) << 30
+	linuxDisks := func(stateGiB uint64) *labv1.NodeExtension {
+		return &labv1.NodeExtension{
+			Control: "qga",
+			Disks: []*labv1.Disk{
+				{Name: LinuxStateDiskName, SizeBytes: stateGiB * gib},
+				{Name: LinuxDataDiskName, SizeBytes: 24 * gib},
+				{Name: LinuxExtraDiskName, SizeBytes: 12 * gib},
+			},
+		}
+	}
+	windowsDisks := func() *labv1.NodeExtension {
+		return &labv1.NodeExtension{
+			Control: "qga",
+			Disks: []*labv1.Disk{
+				{Name: WindowsReFSDisk, SizeBytes: 24 * gib},
+			},
+		}
+	}
+	return map[string]*labv1.NodeExtension{
+		"linux-1":   linuxDisks(64),
+		"linux-2":   linuxDisks(48),
+		"linux-3":   linuxDisks(48),
+		"windows-1": windowsDisks(),
+		"windows-2": windowsDisks(),
 	}
 }

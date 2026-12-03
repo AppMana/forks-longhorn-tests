@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Build an offline ISO (label LCLH) carrying Longhorn v1.13.0 Linux + Windows candidate images."""
+"""Build an offline ISO (label LCLH) carrying Longhorn v1.13.0 + v1.12.2 + E2E/Pytest suite images & fixtures."""
 
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -10,17 +11,22 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import urllib.request
 
 
-MANAGER_IMAGE = "ghcr.io/appmana/longhorn-manager:v1.13.0-lab.1"
+MANAGER_IMAGE = "ghcr.io/appmana/longhorn-manager:v1.13.0-lab.2"
 ENGINE_IMAGE_A = "ghcr.io/appmana/longhorn-engine:v1.13.0-lab.1"
 ENGINE_IMAGE_B = "ghcr.io/appmana/longhorn-engine:v1.13.0-lab.2"
-IM_IMAGE = "ghcr.io/appmana/longhorn-instance-manager:v1.13.0-lab.1"
+IM_IMAGE = "ghcr.io/appmana/longhorn-instance-manager:v1.13.0-lab.2"
 CSI_PROXY_RED = "ghcr.io/appmana/csi-proxy:v1.13.0-lab.red"
-CSI_PROXY_GREEN = "ghcr.io/appmana/csi-proxy:v1.13.0-lab.1"
+CSI_PROXY_GREEN = "ghcr.io/appmana/csi-proxy:v1.13.0-lab.2"
+CSI_PROXY_V112 = "ghcr.io/kubernetes-sigs/sig-windows/csi-proxy:v1.1.2"
+CSI_PROXY_V112_WIN2022_DIGEST = "sha256:efdad881b7db4e896a49146db25f7393d814ef504e1b00929a1d779e0b7425f7"
 WIN_REGISTRAR = "longhornio/csi-node-driver-registrar:v2.18.0"
+WIN_REGISTRAR_WIN2022_DIGEST = "sha256:8e84b630b242748e2f72940f83068763f980d932690a052933cf2728e9c76bce"
+E2E_RUNNER_IMAGE = "longhornio/longhorn-e2e-test:lab"
 
-LINUX_SIDECARS = [
+LINUX_SIDECARS_AND_WORKLOADS = [
     "longhornio/csi-attacher:v4.13.0",
     "longhornio/csi-provisioner:v6.3.0",
     "longhornio/csi-resizer:v2.2.1",
@@ -30,8 +36,37 @@ LINUX_SIDECARS = [
     "longhornio/longhorn-ui:v1.13.0",
     "longhornio/longhorn-share-manager:v1.13.0",
     "longhornio/backing-image-manager:v1.13.0",
+    "longhornio/support-bundle-kit:v0.0.98",
+    "registry.k8s.io/sig-storage/snapshot-controller:v8.2.0",
+    "rustfs/rustfs:1.0.0",
+    "longhornio/nfs-backupstore:latest",
     "docker.io/library/alpine:3.20",
+    "alpine/git:latest",
+    "public.ecr.aws/docker/library/busybox:1.34.1",
+    "busybox:1.34.0",
+    "ubuntu:22.04",
+    "ubuntu:16.04",
+    "openeuler/fio:3.41-oe2403sp2",
 ]
+
+LINUX_V1122_IMAGES = [
+    "longhornio/longhorn-manager:v1.12.2",
+    "longhornio/longhorn-engine:v1.12.2",
+    "longhornio/longhorn-instance-manager:v1.12.2",
+    "longhornio/longhorn-share-manager:v1.12.2",
+    "longhornio/backing-image-manager:v1.12.2",
+    "longhornio/longhorn-ui:v1.12.2",
+    "longhornio/support-bundle-kit:v1.0.5",
+    "longhornio/csi-attacher:v4.13.0-20261028",
+    "longhornio/csi-provisioner:v5.3.0-20261028",
+    "longhornio/csi-node-driver-registrar:v2.18.0-20261028",
+    "longhornio/csi-resizer:v2.3.0-20261028",
+    "longhornio/csi-snapshotter:v8.7.0-20261028",
+    "longhornio/livenessprobe:v2.20.0-20261028",
+]
+
+PARROT_QCOW2_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.qcow2"
+PARROT_RAW_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.raw"
 
 
 def run(cmd, cwd=None, env=None):
@@ -51,6 +86,17 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def download_cached(url: str, cache_dir: Path, filename: str) -> Path:
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / filename
+    if dest.exists() and dest.stat().st_size > 0:
+        return dest
+    print(f"+ downloading {url} -> {dest}", flush=True)
+    with urllib.request.urlopen(url, timeout=180) as resp, dest.open("wb") as out:
+        shutil.copyfileobj(resp, out)
+    return dest
+
+
 def merge_oci_archives(archives: list[tuple[Path, str]], dest_tar: Path) -> None:
     """Merge multiple single-image OCI archives into one deduplicated OCI archive."""
     seen_blobs: set[str] = set()
@@ -60,7 +106,7 @@ def merge_oci_archives(archives: list[tuple[Path, str]], dest_tar: Path) -> None
         oci_layout = json.dumps({"imageLayoutVersion": "1.0.0"}).encode()
         info = tarfile.TarInfo("oci-layout")
         info.size = len(oci_layout)
-        out_tar.addfile(info, fileobj=_bytes_io(oci_layout))
+        out_tar.addfile(info, fileobj=io.BytesIO(oci_layout))
 
         for archive_path, image_ref in archives:
             with tarfile.open(archive_path, "r:*") as in_tar:
@@ -86,7 +132,7 @@ def merge_oci_archives(archives: list[tuple[Path, str]], dest_tar: Path) -> None
                     data = in_tar.extractfile(member).read()
                     binfo = tarfile.TarInfo(member.name)
                     binfo.size = len(data)
-                    out_tar.addfile(binfo, fileobj=_bytes_io(data))
+                    out_tar.addfile(binfo, fileobj=io.BytesIO(data))
 
         index_bytes = json.dumps(
             {
@@ -98,13 +144,62 @@ def merge_oci_archives(archives: list[tuple[Path, str]], dest_tar: Path) -> None
         ).encode()
         iinfo = tarfile.TarInfo("index.json")
         iinfo.size = len(index_bytes)
-        out_tar.addfile(iinfo, fileobj=_bytes_io(index_bytes))
+        out_tar.addfile(iinfo, fileobj=io.BytesIO(index_bytes))
 
 
-def _bytes_io(data: bytes):
-    import io
+def pull_win_oci_by_digest(oci_dir: Path, name: str, image_ref: str, digest: str) -> tuple[Path, str]:
+    sub_dir = oci_dir / f"{name}-oci"
+    out_tar = oci_dir / f"{name}.tar"
+    repo = image_ref.split(":")[0]
+    run(["crane", "pull", "--format", "oci", f"{repo}@{digest}", str(sub_dir)])
+    with tarfile.open(out_tar, "w") as rt:
+        for item in sorted(sub_dir.rglob("*")):
+            if item.is_file():
+                rt.add(item, arcname=str(item.relative_to(sub_dir)))
+    return out_tar, image_ref
 
-    return io.BytesIO(data)
+
+def build_e2e_runner_image(tests_repo: Path, work: Path, cache_dir: Path) -> None:
+    ctx = work / "ctx-e2e-runner"
+    ctx.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(shutil.which("kubectl"), ctx / "kubectl")
+    shutil.copy2(shutil.which("helm"), ctx / "helm")
+    yq_bin = download_cached(
+        "https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64",
+        cache_dir,
+        "yq_linux_amd64",
+    )
+    jacksum_jar = download_cached(
+        "https://github.com/jonelo/jacksum/releases/download/v3.4.0/jacksum-3.4.0.jar",
+        cache_dir,
+        "jacksum-3.4.0.jar",
+    )
+    shutil.copy2(yq_bin, ctx / "yq")
+    shutil.copy2(jacksum_jar, ctx / "jacksum.jar")
+    shutil.copytree(tests_repo / "e2e", ctx / "e2e")
+    shutil.copytree(tests_repo / "pipelines", ctx / "pipelines")
+    shutil.copytree(tests_repo / "manager", ctx / "manager")
+
+    (ctx / "Dockerfile").write_text(
+        "FROM python:3.12-bookworm\n"
+        "ENV DEBIAN_FRONTEND=noninteractive\n"
+        "RUN apt-get update && apt-get install -y --no-install-recommends \\\n"
+        "    jq curl ca-certificates git nfs-common xfsprogs e2fsprogs cryptsetup-bin dmsetup \\\n"
+        "    open-iscsi util-linux gcc python3-dev libc6-dev default-jre-headless openssh-client procps psmisc iproute2 iputils-ping \\\n"
+        "    && rm -rf /var/lib/apt/lists/*\n"
+        "COPY --chmod=0755 kubectl /usr/local/bin/kubectl\n"
+        "COPY --chmod=0755 helm /usr/local/bin/helm\n"
+        "COPY --chmod=0755 yq /usr/local/bin/yq\n"
+        "COPY jacksum.jar /jacksum.jar\n"
+        "COPY e2e /e2e\n"
+        "COPY pipelines /e2e/pipelines\n"
+        "COPY manager /manager\n"
+        "WORKDIR /e2e\n"
+        "RUN pip install --no-cache-dir -r /e2e/requirements.txt \\\n"
+        "    pytest==7.4.4 pytest-repeat==0.9.3 pytest-order==1.2.0 pytest-rerunfailures==14.0 pandas\n"
+        'ENTRYPOINT ["./run.sh"]\n'
+    )
+    run(["docker", "build", "--platform", "linux/amd64", "-t", E2E_RUNNER_IMAGE, str(ctx)])
 
 
 def main() -> None:
@@ -112,6 +207,7 @@ def main() -> None:
     parser.add_argument("--repos-root", type=Path, required=True, help="Directory containing forks-longhorn* repos")
     parser.add_argument("--output-iso", type=Path, required=True, help="Destination path for longhorn-media.iso")
     parser.add_argument("--builder", default="appmana-csi-security", help="Buildx builder for COPY-only WCOW images")
+    parser.add_argument("--cache-dir", type=Path, default=Path("/tmp/lh-media-cache"), help="Persistent download cache")
     args = parser.parse_args()
 
     repos = args.repos_root.resolve()
@@ -120,6 +216,7 @@ def main() -> None:
     im_repo = repos / "forks-longhorn-instance-manager"
     csip_repo = repos / "forks-csi-proxy"
     lh_repo = repos / "forks-longhorn"
+    tests_repo = repos / "forks-longhorn-tests"
 
     with tempfile.TemporaryDirectory(prefix="lh-media-") as tmp:
         work = Path(tmp)
@@ -127,7 +224,10 @@ def main() -> None:
         bins = work / "bins"
         oci_dir = work / "oci"
         debs = stage / "debs"
-        for d in (stage, bins, oci_dir, debs):
+        bi_dir = stage / "backing-images"
+        charts_dir = stage / "charts"
+        snap_dir = stage / "csi-snapshotter"
+        for d in (stage, bins, oci_dir, debs, bi_dir, charts_dir, snap_dir):
             d.mkdir(parents=True, exist_ok=True)
 
         mgr_sha = subprocess.check_output(["git", "-C", str(mgr_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
@@ -190,9 +290,16 @@ def main() -> None:
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
 
-        # 2. Build Linux candidate images & export linux-longhorn.tar
-        for sidecar in ["longhornio/longhorn-manager:v1.13.0", "longhornio/longhorn-engine:v1.13.0", "longhornio/longhorn-instance-manager:v1.13.0", *LINUX_SIDECARS]:
-            run(["docker", "pull", "--platform", "linux/amd64", sidecar])
+        # 2. Pull & build Linux v1.13.0 + workload + v1.12.2 + E2E runner images
+        base_pulls = [
+            "longhornio/longhorn-manager:v1.13.0",
+            "longhornio/longhorn-engine:v1.13.0",
+            "longhornio/longhorn-instance-manager:v1.13.0",
+            *LINUX_SIDECARS_AND_WORKLOADS,
+            *LINUX_V1122_IMAGES,
+        ]
+        for img in base_pulls:
+            run(["docker", "pull", "--platform", "linux/amd64", img])
 
         linux_specs = [
             (MANAGER_IMAGE, "longhornio/longhorn-manager:v1.13.0", "longhorn-manager", "/usr/local/sbin/longhorn-manager"),
@@ -207,10 +314,16 @@ def main() -> None:
             (ctx / "Dockerfile").write_text(f"FROM {base_img}\nCOPY --chmod=0755 {src_bin} {dst_path}\n")
             run(["docker", "build", "--platform", "linux/amd64", "-t", tag, str(ctx)])
 
-        linux_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, *LINUX_SIDECARS]
-        run(["docker", "save", "-o", str(stage / "linux-longhorn.tar"), *linux_images])
+        build_e2e_runner_image(tests_repo, work, args.cache_dir)
 
-        # 3. Build Windows WCOW candidate OCI archives via BuildKit
+        linux_core_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, *LINUX_SIDECARS_AND_WORKLOADS[:10]]
+        linux_workload_images = LINUX_SIDECARS_AND_WORKLOADS[10:]
+        run(["docker", "save", "-o", str(stage / "linux-longhorn.tar"), *linux_core_images])
+        run(["docker", "save", "-o", str(stage / "linux-workloads.tar"), *linux_workload_images])
+        run(["docker", "save", "-o", str(stage / "linux-longhorn-v1122.tar"), *LINUX_V1122_IMAGES])
+        run(["docker", "save", "-o", str(stage / "linux-e2e-runner.tar"), E2E_RUNNER_IMAGE])
+
+        # 3. Build Windows WCOW candidate OCI archives + v1.1.2 csi-proxy via BuildKit
         win_archives: list[tuple[Path, str]] = []
 
         def build_win_oci(name: str, tag: str, dockerfile_path: Path, bin_map: dict[str, Path]) -> None:
@@ -257,28 +370,40 @@ def main() -> None:
         )
         build_win_oci("csi-proxy-red", CSI_PROXY_RED, red_df, {"bin/csi-proxy.exe": bins / "csi-proxy.exe"})
 
-        # Pull Windows Server 2022 (10.0.20348) variant of csi-node-driver-registrar:v2.18.0
-        reg_dir = oci_dir / "win-registrar-oci"
-        reg_tar = oci_dir / "win-registrar.tar"
-        run(["crane", "pull", "--format", "oci", f"{WIN_REGISTRAR}@sha256:8e84b630b242748e2f72940f83068763f980d932690a052933cf2728e9c76bce", str(reg_dir)])
-        with tarfile.open(reg_tar, "w") as rt:
-            for item in sorted(reg_dir.rglob("*")):
-                if item.is_file():
-                    rt.add(item, arcname=str(item.relative_to(reg_dir)))
-        win_archives.append((reg_tar, WIN_REGISTRAR))
-
+        win_archives.append(pull_win_oci_by_digest(oci_dir, "win-registrar", WIN_REGISTRAR, WIN_REGISTRAR_WIN2022_DIGEST))
+        win_archives.append(pull_win_oci_by_digest(oci_dir, "csi-proxy-v112", CSI_PROXY_V112, CSI_PROXY_V112_WIN2022_DIGEST))
         merge_oci_archives(win_archives, stage / "windows-longhorn.tar")
 
-        # 4. Stage offline Ubuntu 22.04 open-iscsi & nfs-common .debs + manifests
+        # 4. Stage offline Ubuntu 22.04 .debs (open-iscsi, nfs-common, cryptsetup, dmsetup, xfsprogs)
         run(
             [
                 "docker", "run", "--rm", "-v", f"{debs}:/debs",
                 "ubuntu:22.04", "sh", "-ec",
-                "apt-get update && apt-get install -y --download-only -o Dir::Cache::archives=/debs open-iscsi nfs-common && rm -f /debs/lock /debs/partial/* 2>/dev/null || true && rmdir /debs/partial 2>/dev/null || true && chmod -R a+rX /debs",
+                "apt-get update && apt-get install -y --download-only -o Dir::Cache::archives=/debs "
+                "open-iscsi nfs-common cryptsetup cryptsetup-bin dmsetup xfsprogs "
+                "&& rm -f /debs/lock /debs/partial/* 2>/dev/null || true && rmdir /debs/partial 2>/dev/null || true && chmod -R a+rX /debs",
             ]
         )
+
+        # 5. Stage BackingImage fixtures, CSI snapshotter CRDs, backupstore manifests, Helm charts, and test sources
+        shutil.copy2(download_cached(PARROT_QCOW2_URL, args.cache_dir, "parrot.qcow2"), bi_dir / "parrot.qcow2")
+        shutil.copy2(download_cached(PARROT_RAW_URL, args.cache_dir, "parrot.raw"), bi_dir / "parrot.raw")
+
+        snap_clone = work / "csi-snapshotter-repo"
+        run(["git", "clone", "--depth=1", "--branch", "v8.2.0", "https://github.com/kubernetes-csi/external-snapshotter.git", str(snap_clone)])
+        shutil.copytree(snap_clone / "client" / "config" / "crd", snap_dir / "crd")
+        shutil.copytree(snap_clone / "deploy" / "kubernetes" / "snapshot-controller", snap_dir / "snapshot-controller")
+
+        run(["helm", "repo", "add", "longhorn", "https://charts.longhorn.io", "--force-update"])
+        run(["helm", "pull", "longhorn/longhorn", "--version", "1.12.2", "--destination", str(charts_dir)])
+        shutil.copytree(lh_repo / "chart", charts_dir / "longhorn-1.13.0")
+
         shutil.copy2(lh_repo / "deploy" / "longhorn.yaml", stage / "longhorn.yaml")
         shutil.copy2(lh_repo / "deploy" / "longhorn-windows-v1.yaml", stage / "longhorn-windows-v1.yaml")
+        shutil.copy2(lh_repo / "deploy" / "longhorn-windows-v1-values.yaml", stage / "longhorn-windows-v1-values.yaml")
+        shutil.copytree(tests_repo / "manager" / "integration" / "deploy" / "backupstores", stage / "backupstores")
+        shutil.copytree(tests_repo / "e2e", stage / "e2e")
+        shutil.copytree(tests_repo / "manager", stage / "manager")
 
         manifest_meta = {
             "managerImage": MANAGER_IMAGE,
@@ -287,14 +412,16 @@ def main() -> None:
             "instanceManagerImage": IM_IMAGE,
             "csiProxyRedImage": CSI_PROXY_RED,
             "csiProxyGreenImage": CSI_PROXY_GREEN,
+            "csiProxyV112Image": CSI_PROXY_V112,
             "windowsRegistrarImage": WIN_REGISTRAR,
+            "e2eRunnerImage": E2E_RUNNER_IMAGE,
         }
         (stage / "longhorn-media.json").write_text(json.dumps(manifest_meta, indent=2) + "\n")
 
         args.output_iso.parent.mkdir(parents=True, exist_ok=True)
         if args.output_iso.exists():
             args.output_iso.unlink()
-        run(["xorriso", "-as", "mkisofs", "-V", "LCLH", "-J", "-R", "-o", str(args.output_iso), str(stage)])
+        run(["xorriso", "-as", "mkisofs", "-iso-level", "3", "-V", "LCLH", "-J", "-R", "-o", str(args.output_iso), str(stage)])
         digest = sha256_file(args.output_iso)
         args.output_iso.with_suffix(".iso.sha256").write_text(f"{digest}  {args.output_iso.name}\n")
         print(f"BUILT_ISO={args.output_iso} SHA256={digest}", flush=True)

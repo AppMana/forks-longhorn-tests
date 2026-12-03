@@ -1,0 +1,65 @@
+SHELL := /bin/bash
+
+GO ?= go
+PYTHON ?= python3
+
+LABCONTAINERS_LABD ?= labd
+LABCONTAINERS_VM_IMAGE ?= labcontainers/vm-ubuntu:jammy
+LABCONTAINERS_WINDOWS_IMAGE ?= labcontainers/windows-server-2022:latest
+LABCONTAINERS_STATE_DIR ?= $(CURDIR)/.state/multinode
+LABCONTAINERS_MEDIA_DIR ?= $(CURDIR)/.state/media
+LABCONTAINERS_LONGHORN_MEDIA ?= $(LABCONTAINERS_MEDIA_DIR)/longhorn-media.iso
+LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
+
+export GOWORK := off
+
+.PHONY: test-contracts media provision test-robot test-pytest test-windows-extended test-upgrade qualify-all clean-session
+
+test-contracts:
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety)$$' .
+
+media:
+	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
+	$(PYTHON) package_media.py --repos-root "$(LONGHORN_REPOS_ROOT)" --output-iso "$(LABCONTAINERS_LONGHORN_MEDIA)"
+
+provision:
+	@test -n "$(LABCONTAINERS_CALICO_MEDIA)" || (echo "LABCONTAINERS_CALICO_MEDIA is required" >&2; exit 1)
+	@test -n "$(LABCONTAINERS_WINDOWS_RUNTIME_INPUTS)" || (echo "LABCONTAINERS_WINDOWS_RUNTIME_INPUTS is required" >&2; exit 1)
+	@test -f "$(LABCONTAINERS_LONGHORN_MEDIA)" || $(MAKE) media
+	LABCONTAINERS_PROVISION_MULTINODE=1 \
+	LABCONTAINERS_LABD="$(LABCONTAINERS_LABD)" \
+	LABCONTAINERS_VM_IMAGE="$(LABCONTAINERS_VM_IMAGE)" \
+	LABCONTAINERS_WINDOWS_IMAGE="$(LABCONTAINERS_WINDOWS_IMAGE)" \
+	LABCONTAINERS_LONGHORN_MEDIA="$(LABCONTAINERS_LONGHORN_MEDIA)" \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 90m -run '^TestProvisionMultiNodeMixedCluster$$' .
+
+test-robot:
+	LABCONTAINERS_RUN_ROBOT=1 \
+	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 180m -run '^TestMixedClusterLonghornRobotSuites$$' .
+
+test-pytest:
+	LABCONTAINERS_RUN_PYTEST=1 \
+	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 90m -run '^TestMixedClusterPytestIntegrationSuite$$' .
+
+test-windows-extended:
+	LABCONTAINERS_RUN_WINDOWS_EXTENDED=1 \
+	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 90m -run '^TestMixedClusterWindowsV1ExtendedLifecycleAndChaos$$' .
+
+test-upgrade:
+	LABCONTAINERS_RUN_UPGRADE_1122=1 \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 90m -run '^TestMixedClusterLiveUpgrade1122To1130$$' .
+
+clean-session:
+	LABCONTAINERS_CLEANUP_MULTINODE=1 \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 10m -run '^TestCleanupMultiNodeMixedCluster$$' .
+
+qualify-all: test-contracts provision test-robot test-pytest test-windows-extended test-upgrade

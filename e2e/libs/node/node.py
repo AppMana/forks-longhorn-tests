@@ -47,7 +47,13 @@ class Node:
         return path.rstrip('/')
 
     def _is_default_disk_path(self, path):
-        return self._normalize_path(path) == self._normalize_path(self.DEFAULT_DISK_PATH)
+        if not path:
+            return False
+        normalized = str(path).replace("\\", "/").rstrip("/")
+        if normalized == self._normalize_path(self.DEFAULT_DISK_PATH):
+            return True
+        win_default = self.WINDOWS_DEFAULT_DISK_PATH.replace("\\", "/").rstrip("/")
+        return normalized.casefold() == win_default.casefold()
 
     def mount_disk(self, disk_name, node_name):
         mount_path = os.path.join(self.DEFAULT_DISK_PATH, disk_name)

@@ -26,6 +26,7 @@ def create_daemonset(name, claim_name, args=None, wait=True):
         manifest_dict['spec']['template']['metadata']['labels'][LABEL_TEST] = LABEL_TEST_VALUE
 
         manifest_dict['spec']['template']['spec']['volumes'][0]['persistentVolumeClaim']['claimName'] = claim_name
+        manifest_dict['spec']['template']['spec'].setdefault('nodeSelector', {}).setdefault('kubernetes.io/os', 'linux')
 
         if args:
             manifest_dict['spec']['template']['spec']['containers'][0]['args'] = [args]

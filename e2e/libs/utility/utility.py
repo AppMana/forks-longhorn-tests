@@ -165,7 +165,25 @@ def wait_for_cluster_ready():
 def pod_exec(pod_name, namespace, cmd, container=None):
 
     core_api = client.CoreV1Api()
-    exec_cmd = ['/bin/sh', '-c', cmd]
+    pod = core_api.read_namespaced_pod(name=pod_name, namespace=namespace)
+    is_windows = False
+    if pod.spec and pod.spec.node_name:
+        node = core_api.read_node(pod.spec.node_name)
+        operating_system = (
+            (node.metadata.labels or {}).get("kubernetes.io/os")
+            or node.status.node_info.operating_system
+            or "linux"
+        )
+        is_windows = operating_system.lower() == "windows"
+
+    if is_windows:
+        win_cmd = cmd
+        if win_cmd.strip().startswith("longhorn-instance-manager "):
+            rest = win_cmd.strip()[len("longhorn-instance-manager "):]
+            win_cmd = f'& "$env:CONTAINER_SANDBOX_MOUNT_POINT\\longhorn-instance-manager.exe" {rest}'
+        exec_cmd = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command', win_cmd]
+    else:
+        exec_cmd = ['/bin/sh', '-c', cmd]
     logging(f"Issued command: {cmd} on {pod_name}")
 
     with timeout(seconds=STREAM_EXEC_TIMEOUT,

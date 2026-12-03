@@ -5,7 +5,7 @@ import re
 import threading
 import time
 
-from host import Harvester, Aws, Vagrant
+from host import Harvester, Aws, Labcontainers, Vagrant
 from host.constant import NODE_REBOOT_DOWN_TIME_SECOND
 
 from node import Node
@@ -20,6 +20,7 @@ class host_keywords:
     _host_providers = {
         "aws": Aws,
         "harvester": Harvester,
+        "labcontainers": Labcontainers,
         "vagrant": Vagrant,
     }
 

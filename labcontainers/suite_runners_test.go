@@ -1,0 +1,1331 @@
+package labcontainers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/appmana/labcontainers/pkg/client"
+)
+
+func restoreCleanLH1130IfRequested(t *testing.T, h *labExecHelper, meta savedMultiNodeSession) {
+	t.Helper()
+	if os.Getenv("LABCONTAINERS_RESTORE_CLEAN") != "1" {
+		return
+	}
+	t.Logf("restoring clean lh-1130-ready checkpoint from %s", meta.LH1130CheckpointDir)
+	h.restoreAllVMs(meta.LH1130CheckpointDir)
+	h.waitAllK8sNodesReady(5 * time.Minute)
+	waitLonghornAllNodesAndRunnerReady(t, h)
+}
+
+func saveSuiteReport(t *testing.T, h *labExecHelper, stateDir, subdir, srcExpr, destName string) {
+	t.Helper()
+	outDir := filepath.Join(filepath.Clean(stateDir), "reports", subdir)
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Logf("mkdir report dir %s: %v", outDir, err)
+		return
+	}
+	r := h.execRaw("linux-1", 30*time.Second, "sh", "-ec", srcExpr)
+	if r.GetExitCode() == 0 && len(r.GetStdout()) > 0 {
+		_ = os.WriteFile(filepath.Join(outDir, destName), r.GetStdout(), 0644)
+	}
+}
+
+func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.Context, context.CancelFunc, *labExecHelper, savedMultiNodeSession) {
+	t.Helper()
+	stateDir := os.Getenv("LABCONTAINERS_STATE_DIR")
+	if stateDir == "" {
+		t.Skip("set LABCONTAINERS_STATE_DIR containing multinode-session.json to run multi-node suite qualification")
+	}
+	raw, err := os.ReadFile(multiNodeSessionFile(stateDir))
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("multinode-session.json not found in %s; run TestProvisionMultiNodeMixedCluster first", stateDir)
+		}
+		t.Fatal(err)
+	}
+	var meta savedMultiNodeSession
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	c, err := client.Dial(ctx, meta.Socket)
+	if err != nil {
+		cancel()
+		t.Fatalf("dial labd socket %s: %v", meta.Socket, err)
+	}
+	lab, err := c.Resume(ctx, meta.SessionID)
+	if err != nil {
+		_ = c.Close()
+		cancel()
+		t.Fatalf("resume session %s: %v", meta.SessionID, err)
+	}
+	if err := lab.Keep(ctx, 6*time.Hour); err != nil {
+		_ = c.Close()
+		cancel()
+		t.Fatalf("extend kept session %s: %v", meta.SessionID, err)
+	}
+	t.Cleanup(func() {
+		_ = c.Close()
+		cancel()
+	})
+	h := &labExecHelper{t: t, ctx: ctx, c: c, lab: lab}
+	return ctx, cancel, h, meta
+}
+
+func runRobotCommand(t *testing.T, h *labExecHelper, topology string, duration time.Duration, robotArgs ...string) {
+	t.Helper()
+	quoted := make([]string, 0, len(robotArgs))
+	for _, a := range robotArgs {
+		quoted = append(quoted, fmt.Sprintf("%q", a))
+	}
+	cmd := fmt.Sprintf(
+		`k0s kubectl exec -n default longhorn-test-runner -- env LONGHORN_TEST_TOPOLOGY=%q HOST_PROVIDER=labcontainers LABCONTAINERS_HOST_CONTROL_URL=http://192.0.2.10:19555 ./run.sh %s`,
+		topology, strings.Join(quoted, " "),
+	)
+	r := h.execRaw("linux-1", duration, "sh", "-ec", cmd)
+	t.Logf("robot (%s) %v output:\n%s\n%s", topology, robotArgs, r.GetStdout(), r.GetStderr())
+	if r.GetExitCode() != 0 {
+		t.Fatalf("robot (%s) %v failed with exit %d", topology, robotArgs, r.GetExitCode())
+	}
+}
+
+// TestMixedClusterLonghornRobotSuites executes Longhorn's Robot Framework E2E
+// suites (both Windows V1 / mixed-replica topologies and core upstream Linux
+// regression & resilience suites) on the live 5-node mixed Windows+Linux cluster.
+func TestMixedClusterLonghornRobotSuites(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_RUN_ROBOT") != "1" {
+		t.Skip("set LABCONTAINERS_RUN_ROBOT=1 to run the Robot E2E suites on the mixed cluster")
+	}
+	_, _, h, meta := attachSavedMultiNodeSession(t, 180*time.Minute)
+	restoreCleanLH1130IfRequested(t, h, meta)
+	stopCtl := h.startHostControlPoller()
+	defer stopCtl()
+
+	if customArgs := os.Getenv("LABCONTAINERS_ROBOT_ARGS"); customArgs != "" {
+		top := os.Getenv("LABCONTAINERS_ROBOT_TOPOLOGY")
+		if top == "" {
+			top = "linux"
+		}
+		r := h.execRaw("linux-1", 45*time.Minute, "sh", "-ec", fmt.Sprintf(
+			`k0s kubectl exec -n default longhorn-test-runner -- sh -ec 'LONGHORN_TEST_TOPOLOGY=%s HOST_PROVIDER=labcontainers LABCONTAINERS_HOST_CONTROL_URL=http://192.0.2.10:19555 ./run.sh %s'`,
+			top, customArgs,
+		))
+		t.Logf("custom robot (%s) %s:\n%s\n%s", top, customArgs, r.GetStdout(), r.GetStderr())
+		if r.GetExitCode() != 0 {
+			t.Fatalf("custom robot failed with exit %d", r.GetExitCode())
+		}
+		return
+	}
+
+	t.Run("WindowsV1FullTopology", func(t *testing.T) {
+		runRobotCommand(t, h, "full", 35*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
+	})
+
+	t.Run("WindowsV1LinuxMixedReplicaTopology", func(t *testing.T) {
+		runRobotCommand(t, h, "linux-mixed-replicas", 20*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
+	})
+
+	coreSuites := []struct {
+		name string
+		args []string
+	}{
+		{"BasicCore", []string{"-s", "test_basic", "-i", "coretest"}},
+		{"PersistentVolumeClaim", []string{"-s", "test_persistentvolumeclaim"}},
+		{"CSICore", []string{"-s", "test_csi", "-i", "coretest"}},
+		{"CSISnapshotterCore", []string{"-s", "test_csi_snapshotter", "-i", "coretest"}},
+		{"SnapshotCore", []string{"-s", "test_snapshot", "-i", "coretest"}},
+		{"CloningCore", []string{"-s", "test_cloning", "-i", "coretest"}},
+		{"BackupCore", []string{"-s", "test_backup", "-i", "coretest"}},
+		{"ExpansionCore", []string{"-s", "test_expansion", "-i", "coretest"}},
+		{"HACore", []string{"-s", "test_ha", "-i", "coretest"}},
+		{"RWXVolumeCore", []string{"-s", "test_rwx_volume", "-i", "coretest"}},
+		{"RecurringJobCore", []string{"-s", "test_recurringjob", "-i", "coretest"}},
+		{"OrphanCore", []string{"-s", "test_orphan", "-i", "coretest"}},
+		{"EncryptedVolumeCore", []string{"-s", "test_encrypted_volume", "-i", "coretest"}},
+		{"SupportBundle", []string{"-s", "test_support_bundle"}},
+		{"Tagging", []string{"-s", "test_tagging"}},
+		{"InstanceManagerCrash", []string{"-s", "instance_manager_crash", "-e", "v2"}},
+		{"NodeDrain", []string{"-s", "node_drain", "-i", "coretest"}},
+	}
+	for _, sc := range coreSuites {
+		sc := sc
+		t.Run(sc.name, func(t *testing.T) {
+			runRobotCommand(t, h, "linux", 30*time.Minute, sc.args...)
+			saveSuiteReport(t, h, meta.StateDir, "robot", "cat /tmp/test-report/output.xml 2>/dev/null || true", sc.name+"-output.xml")
+		})
+	}
+}
+
+// TestMixedClusterPytestIntegrationSuite executes Longhorn's Python manager
+// integration test suite (manager/integration/tests/) against the live 5-node
+// mixed Windows+Linux cluster.
+func TestMixedClusterPytestIntegrationSuite(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_RUN_PYTEST") != "1" {
+		t.Skip("set LABCONTAINERS_RUN_PYTEST=1 to run the pytest integration suite on the mixed cluster")
+	}
+	_, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
+	restoreCleanLH1130IfRequested(t, h, meta)
+
+	if customExpr := os.Getenv("LABCONTAINERS_PYTEST_ARGS"); customExpr != "" {
+		cmd := fmt.Sprintf(`
+k0s kubectl exec -n default longhorn-test-runner -- sh -ec '
+  cd /manager/integration/tests && \
+  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
+  pytest %s
+'`, customExpr)
+		r := h.execRaw("linux-1", 60*time.Minute, "sh", "-ec", cmd)
+		t.Logf("pytest output:\n%s\n%s", r.GetStdout(), r.GetStderr())
+		if r.GetExitCode() != 0 {
+			t.Fatalf("pytest failed with exit %d", r.GetExitCode())
+		}
+		return
+	}
+
+	pytestGroups := []struct {
+		name string
+		expr string
+	}{
+		{"BasicAndSnapshots", "-v -s --junitxml=/tmp/test-report/pytest-basic.xml test_basic.py -k 'test_volume_basic or test_volume_iscsi_basic or test_snapshot or test_backup or test_volume_RW_with_recurring_jobs'"},
+		{"CSIAndCloning", "-v -s --junitxml=/tmp/test-report/pytest-csi.xml test_csi.py test_cloning.py -k 'test_csi_mount_volume or test_csi_io or test_cloning_basic'"},
+		{"RWXAndOrphanAndNode", "-v -s --junitxml=/tmp/test-report/pytest-mixed.xml test_rwx.py test_orphan.py test_node.py -k 'test_rwx_basic or test_orphan or test_node_Scheduling'"},
+	}
+	for _, pg := range pytestGroups {
+		pg := pg
+		t.Run(pg.name, func(t *testing.T) {
+			cmd := fmt.Sprintf(`
+k0s kubectl exec -n default longhorn-test-runner -- sh -ec '
+  cd /manager/integration/tests && \
+  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
+  pytest %s
+'`, pg.expr)
+			r := h.execRaw("linux-1", 45*time.Minute, "sh", "-ec", cmd)
+			t.Logf("pytest (%s) output:\n%s\n%s", pg.name, r.GetStdout(), r.GetStderr())
+			saveSuiteReport(t, h, meta.StateDir, "pytest", "ls -1t /tmp/test-report/pytest-*.xml 2>/dev/null | head -n1 | xargs -r cat", pg.name+".xml")
+			if r.GetExitCode() != 0 {
+				t.Fatalf("pytest (%s) failed with exit %d", pg.name, r.GetExitCode())
+			}
+		})
+	}
+}
+
+// TestMixedClusterWindowsV1ExtendedLifecycleAndChaos validates Windows V1
+// snapshots, snapshot revert & purge, S3 backup & restore to a new Windows PVC,
+// CSI PVC-to-PVC cloning, BackingImage coexistence on Linux without touching
+// Windows disks, kubectl drain Windows pod failover (windows-1 -> windows-2),
+// and abrupt KVM VM crash recovery (windows-1.Crash() and linux-2.Crash()).
+func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_RUN_WINDOWS_EXTENDED") != "1" {
+		t.Skip("set LABCONTAINERS_RUN_WINDOWS_EXTENDED=1 to run extended Windows V1 lifecycle & chaos tests")
+	}
+	ctx, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
+	restoreCleanLH1130IfRequested(t, h, meta)
+
+	// 1. Air-gapped BackingImage creation + volume attachment on mixed cluster (proving zero Windows disk selection!)
+	t.Run("BackingImageMixedOSCoexistence", func(t *testing.T) {
+		h.run("linux-1", 4*time.Minute, "sh", "-ec", `
+bi_ip=$(k0s kubectl -n default get svc backing-image-svc -o jsonpath='{.spec.clusterIP}')
+cat <<EOF | k0s kubectl apply -f -
+apiVersion: longhorn.io/v1beta2
+kind: BackingImage
+metadata:
+  name: bi-mixed-parrot
+  namespace: longhorn-system
+spec:
+  sourceType: download
+  sourceParameters:
+    url: "http://${bi_ip}/parrot.qcow2"
+  minNumberOfCopies: 3
+  dataEngine: v1
+EOF
+for i in $(seq 1 90); do
+  ready=$(k0s kubectl -n longhorn-system get backingimage bi-mixed-parrot -o json | python3 -c '
+import json, sys
+bi = json.load(sys.stdin)
+st = bi.get("status", {}).get("diskFileStatusMap") or {}
+vals = [v.get("state") for v in st.values()]
+print(len(vals) >= 3 and all(x == "ready" for x in vals))
+')
+  [ "$ready" = "True" ] && break
+  sleep 2
+done
+# Verify zero BackingImageManager or BackingImageDataSource pods landed on Windows nodes
+k0s kubectl -n longhorn-system get pods -o json | python3 -c '
+import json, sys
+for p in json.load(sys.stdin)["items"]:
+    name = p["metadata"]["name"]
+    if name.startswith("backing-image-"):
+        node = p["spec"].get("nodeName", "")
+        assert not node.startswith("windows"), f"BackingImage pod {name} scheduled onto Windows node {node}!"
+        assert p["spec"].get("nodeSelector", {}).get("kubernetes.io/os") == "linux", f"{name} missing linux nodeSelector"
+'
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: lh-bi-sc
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  backingImage: "bi-mixed-parrot"
+  fsType: "ext4"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-bi-mixed
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: lh-bi-sc
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-bi-mixed
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/os: linux
+  containers:
+  - name: app
+    image: docker.io/library/alpine:3.20
+    imagePullPolicy: Never
+    command: ["sh", "-ec", "echo bi-mixed-ok >/mnt/data/bi.txt && sync && sleep 3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/data
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: pvc-bi-mixed
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-bi-mixed --timeout=180s
+vol=$(k0s kubectl -n default get pvc pvc-bi-mixed -o jsonpath='{.spec.volumeName}')
+k0s kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume="$vol" -o json | python3 -c '
+import json, sys
+for r in json.load(sys.stdin)["items"]:
+    assert not r["spec"]["nodeID"].startswith("windows"), f"BackingImage replica scheduled onto Windows: {r}"
+'
+k0s kubectl -n default delete pod/pod-bi-mixed pvc/pvc-bi-mixed --wait=true
+k0s kubectl delete sc lh-bi-sc --ignore-not-found
+k0s kubectl -n longhorn-system delete backingimage bi-mixed-parrot --wait=true
+`)
+	})
+
+	// 2. Windows NTFS Snapshot Create, Snapshot Purge, Snapshot Revert, S3 Backup & Restore, and CSI PVC Clone!
+	t.Run("WindowsNTFSSnapshotRevertBackupRestoreAndClone", func(t *testing.T) {
+		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
+# Configure Longhorn default S3 backup target pointing to in-cluster RustFS
+k0s kubectl -n longhorn-system patch backuptarget default --type=merge -p '{"spec":{"backupTargetURL":"s3://backupbucket@us-east-1/backupstore","credentialSecret":"rustfs-secret","pollInterval":"5s"}}'
+for i in $(seq 1 30); do
+  avail=$(k0s kubectl -n longhorn-system get backuptarget default -o jsonpath='{.status.available}')
+  [ "$avail" = "true" ] && break
+  sleep 2
+done
+[ "$(k0s kubectl -n longhorn-system get backuptarget default -o jsonpath='{.status.available}')" = "true" ]
+
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: lh-win-ntfs-ha
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  dataEngine: "v1"
+  fsType: "ntfs"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-win-lifecycle
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: lh-win-ntfs-ha
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-win-lifecycle
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: writer
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Set-Content -Path 'C:\\mnt\\lh\\state.txt' -Value 'STATE_V1_SNAPSHOT' -NoNewline; Write-Host READY; Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-win-lifecycle
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-lifecycle --timeout=240s
+k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\state.txt', 'STATE_V1_SNAPSHOT')"
+
+vol=$(k0s kubectl -n default get pvc pvc-win-lifecycle -o jsonpath='{.spec.volumeName}')
+
+# Take Snapshot S1 via Longhorn Manager API AND create S3 Backup from S1!
+bname=$(k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
+import requests, time
+base = 'http://longhorn-backend.longhorn-system:9500/v1'
+r = requests.post(f'{base}/volumes/${vol}?action=snapshotCreate', json={'name': 'snap-win-v1'})
+r.raise_for_status()
+r2 = requests.post(f'{base}/volumes/${vol}?action=snapshotCreate', json={'name': 'snap-win-temp'})
+r2.raise_for_status()
+# Overwrite data to V2 and take S3 backup of snap-win-v1
+rb = requests.post(f'{base}/volumes/${vol}?action=snapshotBackup', json={'name': 'snap-win-v1'})
+rb.raise_for_status()
+# Delete snap-win-temp and trigger snapshotPurge
+requests.post(f'{base}/volumes/${vol}?action=snapshotDelete', json={'name': 'snap-win-temp'}).raise_for_status()
+requests.post(f'{base}/volumes/${vol}?action=snapshotPurge').raise_for_status()
+for _ in range(90):
+    v = requests.get(f'{base}/volumes/${vol}').json()
+    bs = v.get('backupStatus') or []
+    done = [b for b in bs if b.get('snapshot') == 'snap-win-v1' and b.get('state') == 'Completed']
+    if done:
+        print(done[0]['backupURL'])
+        break
+    time.sleep(2)
+else:
+    raise SystemExit('Windows S3 backup timed out')
+")
+echo "S3 backup URL: $bname"
+
+# Test CSI PVC-to-PVC Clone of Windows NTFS volume onto windows-2!
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-win-cloned
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: lh-win-ntfs-ha
+  dataSource:
+    kind: PersistentVolumeClaim
+    name: pvc-win-lifecycle
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-win-cloned
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-2
+  containers:
+  - name: reader
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-win-cloned
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-cloned --timeout=300s
+cloned_val=$(k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+[ "$cloned_val" = "STATE_V1_SNAPSHOT" ]
+
+# Overwrite live volume with STATE_V2_MUTATED, detach, revert to snap-win-v1, re-mount on windows-2, and verify STATE_V1_SNAPSHOT!
+k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\state.txt', 'STATE_V2_MUTATED')"
+k0s kubectl -n default delete pod/pod-win-lifecycle --wait=true
+for i in $(seq 1 60); do
+  st=$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.state}')
+  [ "$st" = "detached" ] && break
+  sleep 2
+done
+# Attach headless (disableFrontend=true) for snapshotRevert, revert to snap-win-v1, detach, and mount pod on windows-2!
+k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
+import requests, time
+base = 'http://longhorn-backend.longhorn-system:9500/v1'
+requests.post(f'{base}/volumes/${vol}?action=attach', json={'hostId': 'windows-1', 'disableFrontend': True}).raise_for_status()
+for _ in range(60):
+    v = requests.get(f'{base}/volumes/${vol}').json()
+    if v.get('state') == 'attached':
+        break
+    time.sleep(2)
+requests.post(f'{base}/volumes/${vol}?action=snapshotRevert', json={'name': 'snap-win-v1'}).raise_for_status()
+requests.post(f'{base}/volumes/${vol}?action=detach', json={'hostId': ''}).raise_for_status()
+for _ in range(60):
+    v = requests.get(f'{base}/volumes/${vol}').json()
+    if v.get('state') == 'detached':
+        break
+    time.sleep(2)
+"
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-win-reverted
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-2
+  containers:
+  - name: reader
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-win-lifecycle
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-reverted --timeout=240s
+rev_val=$(k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+[ "$rev_val" = "STATE_V1_SNAPSHOT" ]
+
+# Restore S3 backup into a brand-new Windows NTFS volume + PV/PVC and mount on windows-1!
+k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
+import requests, time
+base = 'http://longhorn-backend.longhorn-system:9500/v1'
+requests.post(f'{base}/volumes', json={
+    'name': 'vol-win-restored',
+    'fromBackup': '${bname}',
+    'numberOfReplicas': 2,
+    'dataEngine': 'v1',
+    'accessMode': 'rwo',
+    'frontend': 'blockdev',
+}).raise_for_status()
+for _ in range(90):
+    v = requests.get(f'{base}/volumes/vol-win-restored').json()
+    if v.get('state') == 'detached' and not v.get('restoreRequired'):
+        break
+    time.sleep(2)
+else:
+    raise SystemExit('Windows S3 restore timed out')
+v = requests.get(f'{base}/volumes/vol-win-restored').json()
+requests.post(f'{base}/volumes/vol-win-restored?action=pvCreate', json={'pvName': 'pv-win-restored', 'fsType': 'ntfs'}).raise_for_status()
+requests.post(f'{base}/volumes/vol-win-restored?action=pvcCreate', json={'namespace': 'default', 'pvcName': 'pvc-win-restored'}).raise_for_status()
+"
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-win-restored
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: reader
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-win-restored
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-restored --timeout=240s
+restored_val=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+[ "$restored_val" = "STATE_V1_SNAPSHOT" ]
+
+k0s kubectl -n default delete pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --wait=true
+k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ignore-not-found
+`)
+	})
+
+	// 3. Windows kubectl drain failover (windows-1 -> windows-2) + abrupt Windows & Linux VM Crash recovery!
+	t.Run("WindowsDrainFailoverAndAbruptVMCrashRecovery", func(t *testing.T) {
+		h.run("linux-1", 5*time.Minute, "sh", "-ec", `
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-win-failover
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: lh-win-ntfs-ha
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dep-win-failover
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dep-win-failover
+  template:
+    metadata:
+      labels:
+        app: dep-win-failover
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+      containers:
+      - name: app
+        image: mcr.microsoft.com/windows/servercore:ltsc2022
+        imagePullPolicy: Never
+        command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+        args: ["if (!(Test-Path 'C:\\mnt\\lh\\ha.txt')) { [IO.File]::WriteAllText('C:\\mnt\\lh\\ha.txt', 'HA_SURVIVED_DRAIN_AND_CRASH') }; Start-Sleep -Seconds 3600"]
+        volumeMounts:
+        - name: data
+          mountPath: C:\mnt\lh
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: pvc-win-failover
+EOF
+k0s kubectl -n default rollout status deployment/dep-win-failover --timeout=240s
+orig_node=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].spec.nodeName}')
+other_node="windows-2"
+[ "$orig_node" = "windows-2" ] && other_node="windows-1"
+
+k0s kubectl drain "$orig_node" --ignore-daemonsets --delete-emptydir-data --force --timeout=180s
+k0s kubectl -n default rollout status deployment/dep-win-failover --timeout=240s
+new_node=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].spec.nodeName}')
+[ "$new_node" = "$other_node" ]
+pod=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].metadata.name}')
+val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha.txt'")
+[ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
+k0s kubectl uncordon "$orig_node"
+`)
+
+		// Abrupt KVM Crash of linux-2 AND reboot/recovery while Windows deployment stays Running!
+		t.Log("crashing linux-2 via KVM Crash() and verifying recovery")
+		if err := h.lab.Node("linux-2").Crash(ctx); err != nil {
+			t.Fatalf("linux-2 Crash: %v", err)
+		}
+		if err := h.lab.Node("linux-2").Start(ctx); err != nil {
+			t.Fatalf("linux-2 Start after Crash: %v", err)
+		}
+		h.ensureSwitchBridge()
+		h.waitCmd("linux-2", 3*time.Minute, "date", "-u", "-s", time.Now().UTC().Format(time.RFC3339))
+
+		// Abrupt KVM Crash of idle Windows node and recovery to Healthy!
+		activeWinNode := strings.TrimSpace(string(h.run("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pods", "-l", "app=dep-win-failover", "-o", "jsonpath={.items[0].spec.nodeName}")))
+		crashWinNode := "windows-1"
+		if activeWinNode == "windows-1" {
+			crashWinNode = "windows-2"
+		}
+		t.Logf("crashing %s via KVM Crash() while workload runs on %s, then verifying replica & node recovery", crashWinNode, activeWinNode)
+		if err := h.lab.Node(crashWinNode).Crash(ctx); err != nil {
+			t.Fatalf("%s Crash: %v", crashWinNode, err)
+		}
+		if err := h.lab.Node(crashWinNode).Start(ctx); err != nil {
+			t.Fatalf("%s Start after Crash: %v", crashWinNode, err)
+		}
+		h.ensureSwitchBridge()
+		h.waitCmd(crashWinNode, 4*time.Minute, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, time.Now().UTC().Format(time.RFC3339)))...)
+		h.waitAllK8sNodesReady(5 * time.Minute)
+		waitLonghornAllNodesAndRunnerReady(t, h)
+
+		h.run("linux-1", 4*time.Minute, "sh", "-ec", `
+vol=$(k0s kubectl -n default get pvc pvc-win-failover -o jsonpath='{.spec.volumeName}')
+for i in $(seq 1 90); do
+  rob=$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.robustness}')
+  [ "$rob" = "healthy" ] && break
+  sleep 2
+done
+[ "$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.robustness}')" = "healthy" ]
+pod=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].metadata.name}')
+val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha.txt'")
+[ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
+k0s kubectl -n default delete deployment/dep-win-failover pvc/pvc-win-failover --wait=true
+k0s kubectl delete sc lh-win-ntfs-ha --ignore-not-found
+`)
+	})
+}
+
+// TestMixedClusterLiveUpgrade1122To1130 restores the clean base-k0s checkpoint,
+// installs production-equivalent Longhorn v1.12.2 + kube-system/csi-proxy:v1.1.2
+// with active continuous-I/O Linux RWO, RWX ShareManager, single-replica,
+// BackingImage, and extra-disk workloads, performs a live Helm upgrade to
+// Longhorn v1.13.0 + Windows V1 add-on rollout, and verifies zero workload
+// disruption, automatic live engine upgrade, and Windows NTFS/ReFS volumes.
+func TestMixedClusterLiveUpgrade1122To1130(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_RUN_UPGRADE_1122") != "1" {
+		t.Skip("set LABCONTAINERS_RUN_UPGRADE_1122=1 to run the live v1.12.2 -> v1.13.0 upgrade qualification")
+	}
+	_, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
+
+	t.Logf("restoring clean base-k0s checkpoint from %s for live v1.12.2 -> v1.13.0 upgrade simulation", meta.BaseCheckpointDir)
+	h.restoreAllVMs(meta.BaseCheckpointDir)
+	h.waitAllK8sNodesReady(5 * time.Minute)
+
+	// Free unused k0s bootstrap tars and ensure v1.12.2 images are loaded cleanly without triggering kubelet ImageGC
+	for _, ln := range MultiNodeLinuxNames {
+		h.run(ln, 6*time.Minute, "sh", "-ec", `
+rm -f /var/lib/k0s/images/*.tar
+for img in $(k0s ctr --namespace=k8s.io images ls -q | grep -E ':v1\.13\.0|lab\.[12]' || true); do
+  k0s ctr --namespace=k8s.io images rm "$img" >/dev/null 2>&1 || true
+done
+k0s ctr --namespace=k8s.io content rm $(k0s ctr --namespace=k8s.io content ls -q) >/dev/null 2>&1 || true
+k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn-v1122.tar >/dev/null
+k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-workloads.tar >/dev/null
+`)
+	}
+
+	// Copy helm binary from e2e runner image onto linux-1 /usr/local/bin/helm
+	h.run("linux-1", 2*time.Minute, "sh", "-ec", fmt.Sprintf(`
+k0s ctr --address /run/k0s/containerd.sock --namespace=k8s.io run --rm %s extract-helm cat /usr/local/bin/helm >/usr/local/bin/helm
+chmod 0755 /usr/local/bin/helm
+k0s kubectl config view --raw >/root/.kube-config
+`, meta.Media.E2ERunnerImage))
+
+	// 1. Install Longhorn v1.12.2 via Helm with production-equivalent values + kube-system/csi-proxy:v1.1.2 on Windows!
+	t.Log("installing Longhorn v1.12.2 + kube-system/csi-proxy:v1.1.2 + active RWO, RWX, BackingImage, and extra-disk workloads")
+	h.run("linux-1", 8*time.Minute, "sh", "-ec", fmt.Sprintf(`
+export KUBECONFIG=/var/lib/k0s/pki/admin.conf
+mkdir -p /opt/upgrade-test
+
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: csi-proxy
+  namespace: kube-system
+spec:
+  selector:
+    matchLabels:
+      name: csi-proxy
+  template:
+    metadata:
+      labels:
+        name: csi-proxy
+    spec:
+      nodeSelector:
+        kubernetes.io/os: windows
+      securityContext:
+        windowsOptions:
+          hostProcess: true
+          runAsUserName: "NT AUTHORITY\\SYSTEM"
+      hostNetwork: true
+      containers:
+      - name: csi-proxy
+        image: %s
+        imagePullPolicy: Never
+EOF
+k0s kubectl -n kube-system rollout status daemonset/csi-proxy --timeout=180s
+
+cat >/opt/upgrade-test/values-1122.yaml <<'EOF'
+networkPolicies:
+  restrictInternalTraffic: false
+global:
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+image:
+  pullPolicy: Never
+  csi:
+    attacher:
+      repository: longhornio/csi-attacher
+      tag: v4.13.0-20261028
+    provisioner:
+      repository: longhornio/csi-provisioner
+      tag: v5.3.0-20261028
+    nodeDriverRegistrar:
+      repository: longhornio/csi-node-driver-registrar
+      tag: v2.18.0-20261028
+    resizer:
+      repository: longhornio/csi-resizer
+      tag: v2.3.0-20261028
+    snapshotter:
+      repository: longhornio/csi-snapshotter
+      tag: v8.7.0-20261028
+    livenessProbe:
+      repository: longhornio/livenessprobe
+      tag: v2.20.0-20261028
+longhornUI:
+  replicas: 1
+preUpgradeChecker:
+  jobEnabled: false
+  upgradeVersionCheck: false
+defaultSettings:
+  logLevel: Info
+  concurrentAutomaticEngineUpgradePerNodeLimit: 1
+  nodeDrainPolicy: block-for-eviction-if-contains-last-replica
+  taintToleration: "node-role.kubernetes.io/control-plane:NoSchedule;node-role.kubernetes.io/master:NoSchedule"
+  systemManagedComponentsNodeSelector: "kubernetes.io/os:linux"
+  orphanResourceAutoDeletion: "replica-data;instance"
+  backingImageCleanupWaitInterval: 1440
+  storageMinimalAvailablePercentage: 10
+EOF
+
+helm upgrade --install longhorn /mnt/longhorn/charts/longhorn-1.12.2.tgz \
+  --namespace longhorn-system --create-namespace \
+  -f /opt/upgrade-test/values-1122.yaml --wait --timeout 10m
+
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager --timeout=180s
+k0s kubectl -n longhorn-system rollout status deployment/longhorn-driver-deployer --timeout=180s
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin --timeout=180s
+`, meta.Media.CSIProxyV112Image))
+
+	// Configure extra disk + disabled root disk on linux-2, StorageClasses (longhorn-rwx, longhorn-single-replica), BackingImage, and continuous writers!
+	h.run("linux-1", 8*time.Minute, "sh", "-ec", fmt.Sprintf(`
+# Wait for all 3 Linux Longhorn nodes Ready
+for i in $(seq 1 60); do
+  cnt=$(k0s kubectl -n longhorn-system get nodes.longhorn.io -o json | python3 -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+ready = [n for n in items if any(c["type"]=="Ready" and c["status"]=="True" for c in (n.get("status",{}).get("conditions") or []))]
+print(len(ready))
+')
+  [ "$cnt" -ge 3 ] && break
+  sleep 2
+done
+
+# Mirror extra-disks.yaml pattern on linux-2: disable root /var/lib/longhorn scheduling and add /var/lib/longhorn-extra
+k0s kubectl -n longhorn-system get nodes.longhorn.io linux-2 -o json | python3 -c '
+import json, subprocess, sys
+n = json.load(sys.stdin)
+for k, d in n["spec"]["disks"].items():
+    d["allowScheduling"] = False
+n["spec"]["disks"]["extra-nvme"] = {
+    "allowScheduling": True,
+    "diskType": "filesystem",
+    "evictionRequested": False,
+    "path": "/var/lib/longhorn-extra",
+    "storageReserved": 0,
+    "tags": []
+}
+p = subprocess.run(["k0s", "kubectl", "replace", "-f", "-"], input=json.dumps(n).encode(), check=True)
+'
+
+# Serve parrot.qcow2 & create BackingImage + StorageClasses + continuous I/O RWO, RWX, and BackingImage workloads!
+cat <<EOF | k0s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: bi-upgrade-httpd
+  namespace: default
+  labels:
+    app: bi-upgrade-httpd
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: linux-1
+  containers:
+  - name: httpd
+    image: %s
+    imagePullPolicy: Never
+    command: ["python3", "-m", "http.server", "8080", "--directory", "/bi"]
+    ports:
+    - containerPort: 8080
+    volumeMounts:
+    - name: bi
+      mountPath: /bi
+      readOnly: true
+  volumes:
+  - name: bi
+    hostPath:
+      path: /mnt/longhorn/backing-images
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bi-upgrade-svc
+  namespace: default
+spec:
+  selector:
+    app: bi-upgrade-httpd
+  ports:
+  - port: 80
+    targetPort: 8080
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/bi-upgrade-httpd --timeout=120s
+bi_ip=$(k0s kubectl -n default get svc bi-upgrade-svc -o jsonpath='{.spec.clusterIP}')
+
+cat <<EOF | k0s kubectl apply -f -
+apiVersion: longhorn.io/v1beta2
+kind: BackingImage
+metadata:
+  name: bi-dataset-v1122
+  namespace: longhorn-system
+spec:
+  sourceType: download
+  sourceParameters:
+    url: "http://${bi_ip}/parrot.qcow2"
+  minNumberOfCopies: 2
+  dataEngine: v1
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-rwx
+allowVolumeExpansion: true
+parameters:
+  dataLocality: best-effort
+  fsType: ext4
+  migratable: "false"
+  numberOfReplicas: "2"
+  staleReplicaTimeout: "30"
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-single-replica
+allowVolumeExpansion: true
+parameters:
+  dataLocality: best-effort
+  fsType: ext4
+  migratable: "false"
+  numberOfReplicas: "1"
+  staleReplicaTimeout: "30"
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-bi-dataset
+allowVolumeExpansion: true
+parameters:
+  backingImage: bi-dataset-v1122
+  fsType: ext4
+  numberOfReplicas: "2"
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+EOF
+
+for i in $(seq 1 90); do
+  ok=$(k0s kubectl -n longhorn-system get backingimage bi-dataset-v1122 -o json | python3 -c '
+import json, sys
+st = json.load(sys.stdin).get("status", {}).get("diskFileStatusMap") or {}
+print(len(st) >= 2 and all(v.get("state") == "ready" for v in st.values()))
+')
+  [ "$ok" = "True" ] && break
+  sleep 2
+done
+
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-upg-rwo
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-upg-rwx
+  namespace: default
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: longhorn-rwx
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-upg-single
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-single-replica
+  resources:
+    requests:
+      storage: 512Mi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-upg-bi
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-bi-dataset
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer-upg-rwo
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: linux-1
+  containers:
+  - name: writer
+    image: docker.io/library/alpine:3.20
+    imagePullPolicy: Never
+    command: ["sh", "-c", "echo PRE_UPGRADE_RWO >/mnt/data/seed.txt; sync; i=0; while [ ! -f /tmp/stop ]; do i=$((i+1)); echo $i >/mnt/data/seq.txt || echo ERR >>/mnt/data/errors.txt; sync; sleep 0.2; done; sleep 3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/data
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: pvc-upg-rwo
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer-upg-rwx-1
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: linux-2
+  containers:
+  - name: writer
+    image: docker.io/library/alpine:3.20
+    imagePullPolicy: Never
+    command: ["sh", "-c", "echo PRE_UPGRADE_RWX >/mnt/rwx/seed.txt; sync; i=0; while [ ! -f /tmp/stop ]; do i=$((i+1)); echo $i >/mnt/rwx/seq1.txt || echo ERR >>/mnt/rwx/errors.txt; sleep 0.3; done; sleep 3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/rwx
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: pvc-upg-rwx
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer-upg-rwx-2
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: linux-3
+  containers:
+  - name: reader
+    image: docker.io/library/alpine:3.20
+    imagePullPolicy: Never
+    command: ["sh", "-c", "while [ ! -f /tmp/stop ]; do cat /mnt/rwx/seed.txt >/dev/null || echo ERR >>/mnt/rwx/errors2.txt; sleep 0.3; done; sleep 3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/rwx
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: pvc-upg-rwx
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer-upg-bi
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: linux-3
+  containers:
+  - name: app
+    image: docker.io/library/alpine:3.20
+    imagePullPolicy: Never
+    command: ["sh", "-c", "echo PRE_UPGRADE_BI >/mnt/bi/seed.txt; sync; sleep 3600"]
+    volumeMounts:
+    - name: vol
+      mountPath: /mnt/bi
+  volumes:
+  - name: vol
+    persistentVolumeClaim:
+      claimName: pvc-upg-bi
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/writer-upg-rwo pod/writer-upg-rwx-1 pod/writer-upg-rwx-2 pod/writer-upg-bi --timeout=300s
+`, meta.Media.E2ERunnerImage))
+
+	// 2. Perform live Helm upgrade from v1.12.2 -> v1.13.0 + kube-system/csi-proxy upgrade + Windows V1 add-on rollout!
+	t.Log("performing live Helm upgrade from Longhorn v1.12.2 to v1.13.0 + Windows V1 add-on rollout while RWO/RWX/BackingImage writers remain active")
+	for _, ln := range MultiNodeLinuxNames {
+		h.run(ln, 6*time.Minute, "sh", "-ec", `
+k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn.tar >/dev/null
+`)
+	}
+	winAddonRendered := renderWindowsV1Manifest(loadLocalOrISOWindowsV1Manifest(h), meta.Media, DataSubnet+","+PodCIDR+","+ServiceCIDR)
+	if err := h.lab.Node("linux-1").Put(h.ctx, "/opt/upgrade-test/longhorn-windows-v1.yaml", 0644, winAddonRendered); err != nil {
+		t.Fatalf("upload rendered longhorn-windows-v1.yaml: %v", err)
+	}
+	h.run("linux-1", 10*time.Minute, "sh", "-ec", fmt.Sprintf(`
+export KUBECONFIG=/var/lib/k0s/pki/admin.conf
+
+# Upgrade kube-system/csi-proxy to our drop-in containerd 2.x compatible image (or remove kube-system duplicate when longhorn-windows-v1 manages csi-proxy)
+k0s kubectl -n kube-system set image daemonset/csi-proxy csi-proxy=%s
+k0s kubectl -n kube-system rollout status daemonset/csi-proxy --timeout=180s
+# Remove kube-system/csi-proxy before applying longhorn-windows-v1.yaml (which owns longhorn-system/csi-proxy on the same host named pipes)
+k0s kubectl -n kube-system delete daemonset csi-proxy --wait=true
+
+cat >/opt/upgrade-test/values-1130.yaml <<EOF
+networkPolicies:
+  restrictInternalTraffic: false
+global:
+  nodeSelector:
+    kubernetes.io/os: linux
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+image:
+  pullPolicy: Never
+  longhorn:
+    manager:
+      repository: %s
+      tag: %s
+    engine:
+      repository: %s
+      tag: %s
+    instanceManager:
+      repository: %s
+      tag: %s
+    ui:
+      repository: longhornio/longhorn-ui
+      tag: v1.13.0
+    shareManager:
+      repository: longhornio/longhorn-share-manager
+      tag: v1.13.0
+    backingImageManager:
+      repository: longhornio/backing-image-manager
+      tag: v1.13.0
+    supportBundleKit:
+      repository: longhornio/support-bundle-kit
+      tag: v0.0.98
+  csi:
+    attacher:
+      repository: longhornio/csi-attacher
+      tag: v4.13.0
+    provisioner:
+      repository: longhornio/csi-provisioner
+      tag: v6.3.0
+    nodeDriverRegistrar:
+      repository: longhornio/csi-node-driver-registrar
+      tag: v2.18.0
+    resizer:
+      repository: longhornio/csi-resizer
+      tag: v2.2.1
+    snapshotter:
+      repository: longhornio/csi-snapshotter
+      tag: v8.6.0
+    livenessProbe:
+      repository: longhornio/livenessprobe
+      tag: v2.20.0
+longhornUI:
+  replicas: 1
+preUpgradeChecker:
+  jobEnabled: false
+  upgradeVersionCheck: false
+defaultSettings:
+  logLevel: Info
+  concurrentAutomaticEngineUpgradePerNodeLimit: 1
+  nodeDrainPolicy: block-for-eviction-if-contains-last-replica
+  taintToleration: "node-role.kubernetes.io/control-plane:NoSchedule;node-role.kubernetes.io/master:NoSchedule"
+  systemManagedComponentsNodeSelector: "kubernetes.io/os:linux"
+  orphanResourceAutoDeletion: "replica-data;instance"
+  backingImageCleanupWaitInterval: 1440
+  storageMinimalAvailablePercentage: 10
+EOF
+
+helm upgrade longhorn /mnt/longhorn/charts/longhorn-1.13.0 \
+  --namespace longhorn-system \
+  -f /opt/upgrade-test/values-1130.yaml --wait --timeout 10m
+
+k0s kubectl -n longhorn-system delete networkpolicy --all --ignore-not-found
+k0s kubectl apply -f /opt/upgrade-test/longhorn-windows-v1.yaml
+
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager --timeout=180s
+k0s kubectl -n longhorn-system rollout status deployment/longhorn-global-manager --timeout=180s
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager-windows --timeout=180s
+k0s kubectl -n longhorn-system rollout status deployment/longhorn-driver-deployer --timeout=180s
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin --timeout=180s
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-proxy-windows --timeout=180s
+k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin-windows --timeout=180s
+`, meta.Media.CSIProxyGreenImage,
+		strings.Split(meta.Media.ManagerImage, ":")[0], strings.Split(meta.Media.ManagerImage, ":")[1],
+		strings.Split(meta.Media.EngineImageA, ":")[0], strings.Split(meta.Media.EngineImageA, ":")[1],
+		strings.Split(meta.Media.InstanceManagerImage, ":")[0], strings.Split(meta.Media.InstanceManagerImage, ":")[1]))
+
+	// 3. Verify zero I/O errors, zero workload restarts, automatic live engine upgrade to v1.13.0, AND Windows NTFS + ReFS RWO post-upgrade!
+	t.Log("verifying zero continuous-I/O errors, automatic live engine upgrade to v1.13.0, and Windows NTFS/ReFS volumes post-upgrade")
+	h.run("linux-1", 8*time.Minute, "sh", "-ec", fmt.Sprintf(`
+for p in writer-upg-rwo writer-upg-rwx-1 writer-upg-rwx-2 writer-upg-bi; do
+  restarts=$(k0s kubectl -n default get pod "$p" -o jsonpath='{.status.containerStatuses[0].restartCount}')
+  [ "$restarts" = "0" ]
+done
+k0s kubectl -n default exec writer-upg-rwo -- sh -ec 'touch /tmp/stop && test ! -f /mnt/data/errors.txt && [ "$(cat /mnt/data/seed.txt)" = "PRE_UPGRADE_RWO" ]'
+k0s kubectl -n default exec writer-upg-rwx-1 -- sh -ec 'touch /tmp/stop && test ! -f /mnt/rwx/errors.txt && [ "$(cat /mnt/rwx/seed.txt)" = "PRE_UPGRADE_RWX" ]'
+k0s kubectl -n default exec writer-upg-rwx-2 -- sh -ec 'touch /tmp/stop && test ! -f /mnt/rwx/errors2.txt && [ "$(cat /mnt/rwx/seed.txt)" = "PRE_UPGRADE_RWX" ]'
+k0s kubectl -n default exec writer-upg-bi -- sh -ec '[ "$(cat /mnt/bi/seed.txt)" = "PRE_UPGRADE_BI" ]'
+
+# Verify concurrentAutomaticEngineUpgradePerNodeLimit=1 automatically live-upgrades attached engines to v1.13.0!
+for pvc in pvc-upg-rwo pvc-upg-rwx pvc-upg-bi; do
+  vol=$(k0s kubectl -n default get pvc "$pvc" -o jsonpath='{.spec.volumeName}')
+  for i in $(seq 1 120); do
+    cur=$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.currentImage}')
+    [ "$cur" = "%s" ] && break
+    sleep 2
+  done
+  [ "$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.currentImage}')" = "%s" ]
+done
+
+# Provision post-upgrade Windows NTFS and ReFS volumes on windows-1 & windows-2!
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-windows-ntfs
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  dataEngine: "v1"
+  fsType: "ntfs"
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: longhorn-windows-refs
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  dataEngine: "v1"
+  fsType: "refs"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-postupg-ntfs
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-windows-ntfs
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-postupg-refs
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn-windows-refs
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-postupg-ntfs
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: app
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["[IO.File]::WriteAllText('C:\\mnt\\lh\\ok.txt', 'POST_UPGRADE_NTFS_OK'); Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-postupg-ntfs
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-postupg-refs
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-2
+  containers:
+  - name: app
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["[IO.File]::WriteAllText('C:\\mnt\\lh\\ok.txt', 'POST_UPGRADE_REFS_OK'); Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-postupg-refs
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-postupg-ntfs pod/pod-postupg-refs --timeout=300s
+[ "$(k0s kubectl -n default exec pod-postupg-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\lh\ok.txt')" = "POST_UPGRADE_NTFS_OK" ]
+[ "$(k0s kubectl -n default exec pod-postupg-refs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\lh\ok.txt')" = "POST_UPGRADE_REFS_OK" ]
+`, meta.Media.EngineImageA, meta.Media.EngineImageA))
+}
+
+func TestCleanupMultiNodeMixedCluster(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_CLEANUP_MULTINODE") != "1" {
+		t.Skip("set LABCONTAINERS_CLEANUP_MULTINODE=1 to destroy the kept multi-node session")
+	}
+	ctx, _, h, meta := attachSavedMultiNodeSession(t, 10*time.Minute)
+	if err := h.lab.Destroy(ctx); err != nil {
+		t.Fatalf("destroy session %s: %v", meta.SessionID, err)
+	}
+	_ = os.Remove(multiNodeSessionFile(meta.StateDir))
+	t.Logf("cleanly destroyed multi-node session %s", meta.SessionID)
+}

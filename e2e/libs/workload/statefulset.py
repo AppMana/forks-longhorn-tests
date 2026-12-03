@@ -39,9 +39,11 @@ def create_statefulset(statefulset_name, volume_type, sc_name, size, node_name):
         if size:
             manifest_dict['spec']['volumeClaimTemplates'][0]['spec']['resources']['requests']['storage'] = size
 
-        # run the workload on a specific node
+        # run the workload on a specific node (and default Linux OS selector for alpine/git template)
+        node_selector = manifest_dict['spec']['template']['spec'].setdefault('nodeSelector', {})
+        node_selector.setdefault('kubernetes.io/os', 'linux')
         if node_name:
-            manifest_dict['spec']['template']['spec'].setdefault('nodeSelector', {})['kubernetes.io/hostname'] = node_name
+            node_selector['kubernetes.io/hostname'] = node_name
 
         api = client.AppsV1Api()
         statefulset = api.create_namespaced_stateful_set(
