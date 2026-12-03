@@ -1,0 +1,208 @@
+package labcontainers
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/srl-labs/containerlab/links"
+	"gopkg.in/yaml.v3"
+)
+
+func siblingRepo(t *testing.T, envKey, dirName string) string {
+	t.Helper()
+	if v := os.Getenv(envKey); v != "" {
+		return v
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Clean(filepath.Join(wd, "..", "..", dirName))
+	if _, err := os.Stat(candidate); err != nil {
+		t.Skipf("sibling repository %s not present (%s unset)", candidate, envKey)
+	}
+	return candidate
+}
+
+func TestLabcontainersTopologyIsolation(t *testing.T) {
+	cfg := LonghornLabTopology("linux-vm:test", "windows-vm:test", "/tmp/qual.iso", "/tmp/lh.iso")
+	if cfg.Mgmt != nil {
+		t.Fatal("Longhorn lab topology must not declare an implicit management or WAN network")
+	}
+	for _, node := range []string{"linux", "windows"} {
+		def := cfg.Topology.Nodes[node]
+		if def == nil {
+			t.Fatalf("missing node %s", node)
+		}
+		if def.NetworkMode != "none" {
+			t.Fatalf("node %s has NetworkMode=%q; want \"none\"", node, def.NetworkMode)
+		}
+		if def.ImagePullPolicy != "Never" {
+			t.Fatalf("node %s has ImagePullPolicy=%q; want \"Never\"", node, def.ImagePullPolicy)
+		}
+	}
+	if len(cfg.Topology.Links) != 1 {
+		t.Fatalf("expected exactly 1 dataplane link, got %d", len(cfg.Topology.Links))
+	}
+	endpoints := cfg.Topology.Links[0].Link.(*links.LinkBriefRaw).Endpoints
+	if len(endpoints) != 2 || endpoints[0] != "linux:eth1" || endpoints[1] != "windows:eth1" {
+		t.Fatalf("unexpected dataplane endpoints: %v", endpoints)
+	}
+	res := LonghornLabNodes()
+	if res["linux"].Control != "qga" || res["windows"].Control != "qga" {
+		t.Fatalf("expected serial QGA control on both nodes, got %+v", res)
+	}
+	if len(res["linux"].Disks) != 2 || len(res["windows"].Disks) != 1 {
+		t.Fatalf("expected dedicated Linux and Windows ReFS disks, got %+v", res)
+	}
+}
+
+// TestManifestLinuxControlPlanePinning verifies that every workload in the
+// stock Longhorn manifest pins kubernetes.io/os=linux so untainted Windows
+// nodes never schedule Linux control-plane pods.
+func TestManifestLinuxControlPlanePinning(t *testing.T) {
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	manifestPath := filepath.Join(longhornRepo, "deploy", "longhorn.yaml")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	checked := 0
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("decode %s: %v", manifestPath, err)
+		}
+		if len(doc) == 0 {
+			continue
+		}
+		kind, _ := doc["kind"].(string)
+		switch kind {
+		case "Deployment", "DaemonSet", "StatefulSet", "Job":
+		default:
+			continue
+		}
+		meta, _ := doc["metadata"].(map[string]any)
+		name, _ := meta["name"].(string)
+		spec, _ := doc["spec"].(map[string]any)
+		tmpl, _ := spec["template"].(map[string]any)
+		podSpec, _ := tmpl["spec"].(map[string]any)
+		nodeSelector, _ := podSpec["nodeSelector"].(map[string]any)
+		osVal, _ := nodeSelector["kubernetes.io/os"].(string)
+		checked++
+		if osVal != "linux" {
+			t.Errorf("%s/%s in deploy/longhorn.yaml has nodeSelector.kubernetes.io/os=%q; want \"linux\" for untainted mixed-OS safety", kind, name, osVal)
+		}
+	}
+	if checked < 4 {
+		t.Fatalf("expected at least 4 control-plane workloads in deploy/longhorn.yaml, found %d", checked)
+	}
+}
+
+// TestCSIProxyHostProcessDropInEntrypoint verifies that forks-csi-proxy stages
+// csi-proxy.exe at the image root with a relative entrypoint so standard
+// Kubernetes HostProcess csi-proxy DaemonSets (which omit command:) work as a
+// drop-in upgrade on containerd 2.x while preserving /usr/local/bin/csi-proxy.exe.
+func TestCSIProxyHostProcessDropInEntrypoint(t *testing.T) {
+	csiProxyRepo := siblingRepo(t, "CSI_PROXY_REPO", "forks-csi-proxy")
+	dockerfilePath := filepath.Join(csiProxyRepo, "Dockerfile.windows")
+	contentBytes, err := os.ReadFile(dockerfilePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(contentBytes)
+	if !strings.Contains(content, "COPY bin/csi-proxy.exe C:/csi-proxy.exe") {
+		t.Errorf("Dockerfile.windows must stage C:/csi-proxy.exe for containerd 2.x HostProcess relative entrypoint resolution; got:\n%s", content)
+	}
+	if !strings.Contains(content, "COPY bin/csi-proxy.exe C:/usr/local/bin/csi-proxy.exe") {
+		t.Errorf("Dockerfile.windows must keep C:/usr/local/bin/csi-proxy.exe for explicit sandbox-path callers; got:\n%s", content)
+	}
+	if !strings.Contains(content, `ENTRYPOINT ["csi-proxy.exe"`) {
+		t.Errorf("Dockerfile.windows ENTRYPOINT must use relative \"csi-proxy.exe\" (not host-absolute C:\\usr\\local\\bin\\csi-proxy.exe); got:\n%s", content)
+	}
+}
+
+// TestWindowsManagerFirewallReconciliation verifies that longhorn-manager on
+// Windows reconciles scoped inbound Windows Defender Firewall rules when
+// Windows Firewall is enabled, and that longhorn-windows-v1.yaml configures it.
+func TestWindowsManagerFirewallReconciliation(t *testing.T) {
+	managerRepo := siblingRepo(t, "LONGHORN_MANAGER_REPO", "forks-longhorn-manager")
+	envCheckPath := filepath.Join(managerRepo, "app", "environment_check_windows.go")
+	envCheckBytes, err := os.ReadFile(envCheckPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envCheck := string(envCheckBytes)
+	for _, needle := range []string{
+		"LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES",
+		"LonghornWindowsV1Inbound",
+		"3260",
+		"8500-8501",
+		"9500-9503",
+		"10000-20000",
+	} {
+		if !strings.Contains(envCheck, needle) {
+			t.Errorf("app/environment_check_windows.go missing %q for scoped Windows Firewall reconciliation", needle)
+		}
+	}
+
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	addonPath := filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml")
+	addonBytes, err := os.ReadFile(addonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(addonBytes), "LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES") {
+		t.Errorf("deploy/longhorn-windows-v1.yaml must configure LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES on longhorn-manager-windows")
+	}
+
+	valuesPath := filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1-values.yaml")
+	valuesBytes, err := os.ReadFile(valuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(valuesBytes), "restrictInternalTraffic: false") {
+		t.Errorf("deploy/longhorn-windows-v1-values.yaml must set networkPolicies.restrictInternalTraffic=false so podSelector-only NetworkPolicies do not block Windows hostNetwork HostProcess components")
+	}
+}
+
+// TestDynamicDriverAndNodeControllerMixedOSSafety verifies that dynamic CSI
+// driver detection/sidecar pods pin kubernetes.io/os=linux and that Windows
+// V1 InstanceManagers are preserved when system-managed-components-node-selector
+// carries kubernetes.io/os:linux.
+func TestDynamicDriverAndNodeControllerMixedOSSafety(t *testing.T) {
+	managerRepo := siblingRepo(t, "LONGHORN_MANAGER_REPO", "forks-longhorn-manager")
+
+	procArgBytes, err := os.ReadFile(filepath.Join(managerRepo, "app", "get_proc_arg.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(procArgBytes), `linuxNodeSelector[corev1.LabelOSStable] = "linux"`) {
+		t.Error("app/get_proc_arg.go must pin detection pods to kubernetes.io/os=linux")
+	}
+
+	csiDeployBytes, err := os.ReadFile(filepath.Join(managerRepo, "csi", "deployment_util.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(csiDeployBytes), `linuxNodeSelector[corev1.LabelOSStable] = "linux"`) {
+		t.Error("csi/deployment_util.go must pin CSI sidecar deployments to kubernetes.io/os=linux")
+	}
+
+	nodeCtrlBytes, err := os.ReadFile(filepath.Join(managerRepo, "controller", "node_controller.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(nodeCtrlBytes), `isWindowsKubernetesNode(kubeNode) && nodeSelector[corev1.LabelOSStable] == "linux"`) {
+		t.Error("controller/node_controller.go must not exclude Windows V1 InstanceManagers when system-managed-components-node-selector sets kubernetes.io/os:linux")
+	}
+}
