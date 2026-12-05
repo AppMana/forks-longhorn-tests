@@ -657,6 +657,14 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 // asynchronously after the worker starts; deleting the tars as soon as
 // containerd answers lost that race, leaving every Linux node without the
 // pinned pause image and kubelet trying to pull it from the network.
+// pinnedPauseContentCheck fails when the pinned k0s pause image's content is
+// gone: running pods keep working but every new sandbox fails with
+// "content digest ... not found". A blanket "ctr content rm" caused this.
+const pinnedPauseContentCheck = `
+k0s ctr --namespace=k8s.io content get sha256:3fd84d58de3c3c61df545c1597fb76427a014a60778538225776e619214e8e90 >/dev/null \
+  || { echo "pinned k0s pause image content missing" >&2; exit 1; }
+`
+
 const linuxBundleImportScript = `
 for f in /mnt/qualification/linux-*.tar; do
   k0s ctr --namespace=k8s.io images import --platform=linux/amd64 "$f" >/dev/null
@@ -1166,12 +1174,11 @@ rm -f /var/lib/k0s/images/*.tar
 for img in $(k0s ctr --namespace=k8s.io images ls -q | grep -E ':v1\.12\.2|20261028|v1\.0\.5' || true); do
   k0s ctr --namespace=k8s.io images rm "$img" >/dev/null 2>&1 || true
 done
-k0s ctr --namespace=k8s.io content rm $(k0s ctr --namespace=k8s.io content ls -q) >/dev/null 2>&1 || true
 for f in /mnt/longhorn/linux-longhorn.tar /mnt/longhorn/linux-workloads.tar %s; do
   [ -n "$f" ] || continue
   k0s ctr --namespace=k8s.io images import --platform=linux/amd64 "$f" >/dev/null
 done
-`, extra))
+`+pinnedPauseContentCheck, extra))
 			if r.GetExitCode() != 0 {
 				imgErrs <- fmt.Errorf("prepare images on %s: %s\n%s", ln, r.GetStdout(), r.GetStderr())
 			}

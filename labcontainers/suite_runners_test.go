@@ -704,10 +704,9 @@ rm -f /var/lib/k0s/images/*.tar
 for img in $(k0s ctr --namespace=k8s.io images ls -q | grep -E ':v1\.13\.0|lab\.[12]' || true); do
   k0s ctr --namespace=k8s.io images rm "$img" >/dev/null 2>&1 || true
 done
-k0s ctr --namespace=k8s.io content rm $(k0s ctr --namespace=k8s.io content ls -q) >/dev/null 2>&1 || true
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn-v1122.tar >/dev/null
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-workloads.tar >/dev/null
-`)
+`+pinnedPauseContentCheck)
 	}
 
 	// Copy helm binary from e2e runner image onto linux-1 /usr/local/bin/helm
