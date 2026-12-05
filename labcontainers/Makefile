@@ -16,7 +16,7 @@ export GOWORK := off
 .PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir)$$' .
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
@@ -38,7 +38,7 @@ test-robot:
 	LABCONTAINERS_RUN_ROBOT=1 \
 	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
-	$(GO) test -v -timeout 180m -run '^TestMixedClusterLonghornRobotSuites$$' .
+	$(GO) test -v -timeout 16h -run '^TestMixedClusterLonghornRobotSuites$$' .
 
 test-pytest:
 	LABCONTAINERS_RUN_PYTEST=1 \

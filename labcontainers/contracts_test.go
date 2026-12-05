@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/srl-labs/containerlab/links"
 	"gopkg.in/yaml.v3"
@@ -403,5 +404,24 @@ func TestControlPlaneIsolatedFromLonghornWorkers(t *testing.T) {
 		if !strings.Contains(m, "fieldPath: spec.nodeName") {
 			t.Fatalf("runner must expose NODE_NAME from spec.nodeName:\n%s", m)
 		}
+	}
+}
+
+// TestRobotRunsGracefullyInOwnReportDir keeps each Robot suite's report apart
+// and stops Robot with SIGINT before the exec deadline so output.xml survives.
+func TestRobotRunsGracefullyInOwnReportDir(t *testing.T) {
+	cmd := robotCommand("Mixed", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
+	for _, want := range []string{
+		"exec -n default " + RobotRunnerPod + " --",
+		"timeout --signal=INT --kill-after=120 1800 ./run.sh -d /tmp/test-report/Mixed ",
+		`"Test Linux Engine With Linux And Windows Replicas"`,
+		">/tmp/test-report/Mixed/console.log",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Fatalf("robot command missing %q:\n%s", want, cmd)
+		}
+	}
+	if !slices.Contains(robotDestructiveTags, "uninstall") || !slices.Contains(robotDestructiveTags, "node-delete") {
+		t.Fatalf("Robot suites must exclude destructive tags, got %v", robotDestructiveTags)
 	}
 }

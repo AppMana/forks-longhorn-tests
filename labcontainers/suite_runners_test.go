@@ -69,7 +69,7 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 		cancel()
 		t.Fatalf("resume session %s: %v", meta.SessionID, err)
 	}
-	if err := lab.Keep(ctx, 6*time.Hour); err != nil {
+	if err := lab.Keep(ctx, 18*time.Hour); err != nil {
 		_ = c.Close()
 		cancel()
 		t.Fatalf("extend kept session %s: %v", meta.SessionID, err)
@@ -83,20 +83,39 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 	return ctx, cancel, h, meta
 }
 
-func runRobotCommand(t *testing.T, h *labExecHelper, topology string, duration time.Duration, robotArgs ...string) {
-	t.Helper()
+// robotDestructiveTags exclude cases that uninstall or upgrade Longhorn or
+// delete Kubernetes nodes. The lab installs Longhorn from manifests once per
+// checkpoint, and the v1.12.2 -> v1.13.0 upgrade has its own stage.
+var robotDestructiveTags = []string{"-e", "uninstall", "-e", "upgrade", "-e", "node-delete"}
+
+// robotCommand runs one Robot invocation inside the runner Pod with its own
+// report directory. Robot gets SIGINT at the deadline so it stops gracefully
+// and still writes output.xml; the console log is kept in the report.
+func robotCommand(name, topology string, duration time.Duration, robotArgs ...string) string {
 	quoted := make([]string, 0, len(robotArgs))
 	for _, a := range robotArgs {
-		quoted = append(quoted, fmt.Sprintf("%q", a))
+		quoted = append(quoted, shellQuote(a))
 	}
-	cmd := fmt.Sprintf(
-		`k0s kubectl exec -n default longhorn-test-runner -- env LONGHORN_TEST_TOPOLOGY=%q HOST_PROVIDER=labcontainers LABCONTAINERS_HOST_CONTROL_URL=http://192.0.2.10:19555 ./run.sh %s`,
-		topology, strings.Join(quoted, " "),
+	dir := "/tmp/test-report/" + name
+	return fmt.Sprintf(
+		`k0s kubectl exec -n default %s -- sh -c 'rm -rf %s && mkdir -p %s && LONGHORN_TEST_TOPOLOGY=%s timeout --signal=INT --kill-after=120 %d ./run.sh -d %s %s >%s/console.log 2>&1; rc=$?; tail -n 200 %s/console.log; exit $rc'`,
+		RobotRunnerPod, dir, dir, topology, int(duration.Seconds()), dir, strings.Join(quoted, " "), dir, dir,
 	)
-	r := h.execRaw("linux-1", duration, "sh", "-ec", cmd)
-	t.Logf("robot (%s) %v output:\n%s\n%s", topology, robotArgs, r.GetStdout(), r.GetStderr())
+}
+
+func shellQuote(s string) string {
+	return `"` + strings.ReplaceAll(s, `'`, `'"'"'`) + `"`
+}
+
+func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession, name, topology string, duration time.Duration, robotArgs ...string) {
+	t.Helper()
+	r := h.execRaw("linux-1", duration+5*time.Minute, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
+	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())
+	dir := "/tmp/test-report/" + name
+	saveSuiteReport(t, h, meta.StateDir, "robot", "cat "+dir+"/output.xml", name+"-output.xml")
+	saveSuiteReport(t, h, meta.StateDir, "robot", "cat "+dir+"/console.log", name+"-console.log")
 	if r.GetExitCode() != 0 {
-		t.Fatalf("robot (%s) %v failed with exit %d", topology, robotArgs, r.GetExitCode())
+		t.Fatalf("robot %s (%s) %v failed with exit %d", name, topology, robotArgs, r.GetExitCode())
 	}
 }
 
@@ -107,7 +126,7 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_ROBOT") != "1" {
 		t.Skip("set LABCONTAINERS_RUN_ROBOT=1 to run the Robot E2E suites on the mixed cluster")
 	}
-	_, _, h, meta := attachSavedMultiNodeSession(t, 180*time.Minute)
+	_, _, h, meta := attachSavedMultiNodeSession(t, 16*time.Hour)
 	restoreCleanLH1130IfRequested(t, h, meta)
 	stopCtl := h.startHostControlPoller()
 	defer stopCtl()
@@ -129,11 +148,11 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	}
 
 	t.Run("WindowsV1FullTopology", func(t *testing.T) {
-		runRobotCommand(t, h, "full", 35*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
+		runRobotCommand(t, h, meta, "WindowsV1FullTopology", "full", 90*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
 	})
 
 	t.Run("WindowsV1LinuxMixedReplicaTopology", func(t *testing.T) {
-		runRobotCommand(t, h, "linux-mixed-replicas", 20*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
+		runRobotCommand(t, h, meta, "WindowsV1LinuxMixedReplicaTopology", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
 	})
 
 	coreSuites := []struct {
@@ -142,27 +161,26 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	}{
 		{"BasicCore", []string{"-s", "test_basic", "-i", "coretest"}},
 		{"PersistentVolumeClaim", []string{"-s", "test_persistentvolumeclaim"}},
-		{"CSICore", []string{"-s", "test_csi", "-i", "coretest"}},
-		{"CSISnapshotterCore", []string{"-s", "test_csi_snapshotter", "-i", "coretest"}},
-		{"SnapshotCore", []string{"-s", "test_snapshot", "-i", "coretest"}},
+		{"CSI", []string{"-s", "test_csi"}},
+		{"CSISnapshotter", []string{"-s", "test_csi_snapshotter"}},
+		{"Snapshot", []string{"-s", "test_snapshot"}},
 		{"CloningCore", []string{"-s", "test_cloning", "-i", "coretest"}},
-		{"BackupCore", []string{"-s", "test_backup", "-i", "coretest"}},
+		{"Backup", []string{"-s", "test_backup"}},
 		{"ExpansionCore", []string{"-s", "test_expansion", "-i", "coretest"}},
-		{"HACore", []string{"-s", "test_ha", "-i", "coretest"}},
-		{"RWXVolumeCore", []string{"-s", "test_rwx_volume", "-i", "coretest"}},
-		{"RecurringJobCore", []string{"-s", "test_recurringjob", "-i", "coretest"}},
-		{"OrphanCore", []string{"-s", "test_orphan", "-i", "coretest"}},
+		{"HA", []string{"-s", "test_ha"}},
+		{"RWXVolume", []string{"-s", "test_rwx_volume"}},
+		{"RecurringJob", []string{"-s", "test_recurringjob"}},
+		{"Orphan", []string{"-s", "test_orphan"}},
 		{"EncryptedVolumeCore", []string{"-s", "test_encrypted_volume", "-i", "coretest"}},
 		{"SupportBundle", []string{"-s", "test_support_bundle"}},
 		{"Tagging", []string{"-s", "test_tagging"}},
 		{"InstanceManagerCrash", []string{"-s", "instance_manager_crash", "-e", "v2"}},
-		{"NodeDrain", []string{"-s", "node_drain", "-i", "coretest"}},
+		{"NodeDrain", []string{"-s", "node_drain"}},
 	}
 	for _, sc := range coreSuites {
 		sc := sc
 		t.Run(sc.name, func(t *testing.T) {
-			runRobotCommand(t, h, "linux", 30*time.Minute, sc.args...)
-			saveSuiteReport(t, h, meta.StateDir, "robot", "cat /tmp/test-report/output.xml 2>/dev/null || true", sc.name+"-output.xml")
+			runRobotCommand(t, h, meta, sc.name, "linux", 75*time.Minute, append(sc.args, robotDestructiveTags...)...)
 		})
 	}
 }
