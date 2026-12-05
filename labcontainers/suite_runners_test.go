@@ -179,7 +179,7 @@ func TestMixedClusterPytestIntegrationSuite(t *testing.T) {
 
 	if customExpr := os.Getenv("LABCONTAINERS_PYTEST_ARGS"); customExpr != "" {
 		cmd := fmt.Sprintf(`
-k0s kubectl exec -n default longhorn-test-runner -- sh -ec '
+k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
@@ -204,7 +204,7 @@ k0s kubectl exec -n default longhorn-test-runner -- sh -ec '
 		pg := pg
 		t.Run(pg.name, func(t *testing.T) {
 			cmd := fmt.Sprintf(`
-k0s kubectl exec -n default longhorn-test-runner -- sh -ec '
+k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
@@ -853,6 +853,10 @@ metadata:
 spec:
   nodeSelector:
     kubernetes.io/hostname: linux-1
+  tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
   containers:
   - name: httpd
     image: %s
@@ -1007,7 +1011,7 @@ metadata:
   namespace: default
 spec:
   nodeSelector:
-    kubernetes.io/hostname: linux-1
+    kubernetes.io/hostname: linux-4
   containers:
   - name: writer
     image: docker.io/library/alpine:3.20

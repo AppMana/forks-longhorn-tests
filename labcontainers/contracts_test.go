@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,7 +65,7 @@ func TestLabcontainersTopologyIsolation(t *testing.T) {
 	if multi.Mgmt != nil {
 		t.Fatal("Multi-node Longhorn lab topology must not declare an implicit management or WAN network")
 	}
-	for _, node := range []string{"switch", "linux-1", "linux-2", "linux-3", "windows-1", "windows-2"} {
+	for _, node := range []string{"switch", "linux-1", "linux-2", "linux-3", "linux-4", "windows-1", "windows-2"} {
 		def := multi.Topology.Nodes[node]
 		if def == nil {
 			t.Fatalf("missing multi-node topology node %s", node)
@@ -76,11 +77,11 @@ func TestLabcontainersTopologyIsolation(t *testing.T) {
 			t.Fatalf("node %s has ImagePullPolicy=%q; want \"Never\"", node, def.ImagePullPolicy)
 		}
 	}
-	if len(multi.Topology.Links) != 5 {
-		t.Fatalf("expected 5 switch star links in multi-node topology, got %d", len(multi.Topology.Links))
+	if len(multi.Topology.Links) != 6 {
+		t.Fatalf("expected 6 switch star links in multi-node topology, got %d", len(multi.Topology.Links))
 	}
 	multiSpecs := LonghornMultiNodeSpecs()
-	for _, vm := range []string{"linux-1", "linux-2", "linux-3", "windows-1", "windows-2"} {
+	for _, vm := range []string{"linux-1", "linux-2", "linux-3", "linux-4", "windows-1", "windows-2"} {
 		if multiSpecs[vm] == nil || multiSpecs[vm].Control != "qga" {
 			t.Fatalf("expected QGA serial control on %s, got %+v", vm, multiSpecs[vm])
 		}
@@ -361,6 +362,46 @@ func TestRenderWindowsV1ManifestUsesK0sKubeletRoot(t *testing.T) {
 	for _, c := range windowsCSIContainers(t, rendered) {
 		if got := c.env["KUBELET_ROOT_DIR"]; got != K0sWindowsKubeletRoot {
 			t.Errorf("%s/%s KUBELET_ROOT_DIR = %q after render; want %q", c.daemonSet, c.name, got, K0sWindowsKubeletRoot)
+		}
+	}
+}
+
+// TestControlPlaneIsolatedFromLonghornWorkers keeps the harness off the nodes
+// Longhorn tests drain, taint and crash: linux-1 is a tainted control plane
+// running the Robot runner and backup stores, and three Linux workers remain
+// for Longhorn replicas, with the pytest runner on one of them.
+func TestControlPlaneIsolatedFromLonghornWorkers(t *testing.T) {
+	if len(LinuxWorkerNames) != 3 {
+		t.Fatalf("want 3 Linux Longhorn workers, got %v", LinuxWorkerNames)
+	}
+	for _, n := range LinuxWorkerNames {
+		if n == "linux-1" {
+			t.Fatal("linux-1 is the control plane and must not be a Longhorn worker")
+		}
+	}
+	if !slices.Contains(LinuxWorkerNames, PytestRunnerNode) {
+		t.Fatalf("pytest runner node %s must be a Longhorn worker", PytestRunnerNode)
+	}
+
+	src, err := os.ReadFile("suite_qualification_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), `"--no-taints"`) {
+		t.Fatal("k0s controller must keep its control-plane taint")
+	}
+
+	robot := testRunnerPodManifest(RobotRunnerPod, "linux-1", true, "runner:test", "engine:test")
+	if !strings.Contains(robot, "key: node-role.kubernetes.io/control-plane") {
+		t.Fatalf("Robot runner must tolerate the control-plane taint:\n%s", robot)
+	}
+	pytest := testRunnerPodManifest(PytestRunnerPod, PytestRunnerNode, false, "runner:test", "engine:test")
+	if strings.Contains(pytest, "tolerations:") {
+		t.Fatalf("pytest runner must not tolerate the control-plane taint:\n%s", pytest)
+	}
+	for _, m := range []string{robot, pytest} {
+		if !strings.Contains(m, "fieldPath: spec.nodeName") {
+			t.Fatalf("runner must expose NODE_NAME from spec.nodeName:\n%s", m)
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -64,7 +65,7 @@ func writeMultiNodeSession(t *testing.T, meta savedMultiNodeSession) {
 }
 
 func allMultiNodeVMs() []string {
-	return []string{"linux-1", "linux-2", "linux-3", "windows-1", "windows-2"}
+	return []string{"linux-1", "linux-2", "linux-3", "linux-4", "windows-1", "windows-2"}
 }
 
 type labExecHelper struct {
@@ -121,7 +122,7 @@ func (h *labExecHelper) ensureSwitchBridge() {
 	h.t.Helper()
 	h.run("switch", 30*time.Second, "sh", "-ec", `
 ip link show br0 >/dev/null 2>&1 || ip link add br0 type bridge
-for i in eth1 eth2 eth3 eth4 eth5; do
+for i in eth1 eth2 eth3 eth4 eth5 eth6; do
   if ip link show "$i" >/dev/null 2>&1; then
     ip link set "$i" master br0
     ip link set "$i" up
@@ -248,6 +249,16 @@ func (h *labExecHelper) checkpointAllVMs(dir string, labels map[string]string) {
 	h.syncAllClocks()
 }
 
+// checkpointLabels tags a checkpoint with the topology revision it was taken
+// from, so a checkpoint from an older node layout is never restored.
+func checkpointLabels(stage string) map[string]string {
+	return map[string]string{"stage": stage, "topology": MultiNodeTopologyRevision}
+}
+
+func checkpointMatchesTopology(m checkpoint.Manifest) bool {
+	return m.Labels["topology"] == MultiNodeTopologyRevision && slices.Equal(m.NodeNames(), slices.Sorted(slices.Values(allMultiNodeVMs())))
+}
+
 func (h *labExecHelper) restoreAllVMs(dir string) {
 	h.t.Helper()
 	vms := allMultiNodeVMs()
@@ -319,7 +330,7 @@ func (h *labExecHelper) waitAllK8sNodesReady(timeout time.Duration) {
 	h.waitCmd("linux-1", timeout, "sh", "-ec", `
 k0s kubectl get --raw=/readyz >/dev/null
 bad=0
-for n in linux-1 linux-2 linux-3 windows-1 windows-2; do
+for n in linux-1 linux-2 linux-3 linux-4 windows-1 windows-2; do
   st=$(k0s kubectl get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
   if [ "$st" != "True" ]; then
     bad=1
@@ -620,9 +631,9 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 		if err := json.Unmarshal(rawMedia, &media); err != nil {
 			t.Fatal(err)
 		}
-		h.checkpointAllVMs(baseCheckpointDir, map[string]string{"stage": "base-k0s"})
+		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s"))
 		h.waitAllK8sNodesReady(5 * time.Minute)
-	} else if _, err := client.ReadCheckpoint(baseCheckpointDir); err == nil {
+	} else if m, err := client.ReadCheckpoint(baseCheckpointDir); err == nil && checkpointMatchesTopology(m) {
 		t.Logf("restoring existing base-k0s checkpoint from %s", baseCheckpointDir)
 		h.restoreAllVMs(baseCheckpointDir)
 		h.waitAllK8sNodesReady(5 * time.Minute)
@@ -630,19 +641,19 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 		if err := json.Unmarshal(rawMedia, &media); err != nil {
 			t.Fatal(err)
 		}
-	} else if !errors.Is(err, checkpoint.ErrNone) && !os.IsNotExist(err) {
+	} else if err != nil && !errors.Is(err, checkpoint.ErrNone) && !os.IsNotExist(err) {
 		t.Fatalf("inspect base checkpoint %s: %v", baseCheckpointDir, err)
 	} else {
 		media = provisionColdMultiNodeBaseCluster(t, ctx, h, rtSpec, rtTx, rtCfg)
 		t.Log("saving base-k0s checkpoint across all 5 VMs")
-		h.checkpointAllVMs(baseCheckpointDir, map[string]string{"stage": "base-k0s"})
+		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s"))
 		h.waitAllK8sNodesReady(5 * time.Minute)
 	}
 
 	installLonghornV1130AndTestInfra(t, h, media)
 
 	t.Log("saving lh-1130-ready checkpoint across all 5 VMs")
-	h.checkpointAllVMs(lh1130CheckpointDir, map[string]string{"stage": "lh-1130-ready"})
+	h.checkpointAllVMs(lh1130CheckpointDir, checkpointLabels("lh-1130-ready"))
 	h.waitAllK8sNodesReady(5 * time.Minute)
 	waitLonghornAllNodesAndRunnerReady(t, h)
 
@@ -973,7 +984,7 @@ $stage | ConvertTo-Json -Compress
 	if err := k0s.WriteConfig(ctx, h.lab.Node("linux-1").Commands(), "/etc/k0s/k0s.yaml", clusterCfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := k0s.Install(ctx, h.lab.Node("linux-1").Commands(), "controller", "--enable-worker", "--no-taints", "--config=/etc/k0s/k0s.yaml", "--disable-components=metrics-server,konnectivity-server,autopilot", "--kubelet-extra-args=--node-ip="+LinuxNodeIP+" --hostname-override=linux-1"); err != nil {
+	if err := k0s.Install(ctx, h.lab.Node("linux-1").Commands(), "controller", "--enable-worker", "--config=/etc/k0s/k0s.yaml", "--disable-components=metrics-server,konnectivity-server,autopilot", "--kubelet-extra-args=--node-ip="+LinuxNodeIP+" --hostname-override=linux-1"); err != nil {
 		t.Fatal(err)
 	}
 	h.run("linux-1", time.Minute, "systemctl", "enable", "--now", "k0scontroller")
@@ -982,7 +993,7 @@ $stage | ConvertTo-Json -Compress
 
 	linuxToken := bytes.TrimSpace(h.run("linux-1", time.Minute, "k0s", "token", "create", "--role=worker", "--expiry=24h"))
 	var joinLinuxWG sync.WaitGroup
-	joinLinuxErrs := make(chan error, 3)
+	joinLinuxErrs := make(chan error, len(MultiNodeLinuxNames))
 	for _, ln := range MultiNodeLinuxNames {
 		ln := ln
 		nodeIP := MultiNodeIPs[ln]
@@ -1114,9 +1125,10 @@ $ctr = '%s\bin\ctr.exe'
 
 	// Label all 5 nodes with topology & role labels expected by Longhorn E2E topologies.yaml + backupstores
 	h.run("linux-1", time.Minute, "sh", "-ec", `
-k0s kubectl label node linux-1 node-role.kubernetes.io/control-plane=true longhorn.io/test-filesystem=ext4 --overwrite
+k0s kubectl label node linux-1 node-role.kubernetes.io/control-plane=true --overwrite
 k0s kubectl label node linux-2 longhorn.io/test-filesystem=ext4 --overwrite
 k0s kubectl label node linux-3 longhorn.io/test-filesystem=ext4 --overwrite
+k0s kubectl label node linux-4 longhorn.io/test-filesystem=ext4 --overwrite
 k0s kubectl label node windows-1 longhorn.io/test-filesystem=ntfs longhorn.io/test-containerd-major=2 longhorn.io/test-containerd-line=2 --overwrite
 k0s kubectl label node windows-2 longhorn.io/test-filesystem=refs longhorn.io/test-containerd-major=2 longhorn.io/test-containerd-line=2 --overwrite
 `)
@@ -1160,11 +1172,11 @@ func installLonghornV1130AndTestInfra(t *testing.T, h *labExecHelper, media mult
 
 	// Prune any multi-arch / v1.12.2 leftovers and import linux/amd64 v1.13.0 + workload images in parallel across linux-1..3
 	var imgWG sync.WaitGroup
-	imgErrs := make(chan error, 3)
+	imgErrs := make(chan error, len(MultiNodeLinuxNames))
 	for _, ln := range MultiNodeLinuxNames {
 		ln := ln
 		extra := ""
-		if ln == "linux-1" {
+		if ln == "linux-1" || ln == PytestRunnerNode {
 			extra = "/mnt/longhorn/linux-e2e-runner.tar"
 		}
 		imgWG.Add(1)
@@ -1196,6 +1208,13 @@ done
 		t.Fatalf("upload rendered longhorn-windows-v1.yaml: %v", err)
 	}
 
+	h.run(PytestRunnerNode, 5*time.Minute, "sh", "-ec", `
+mkdir -p /opt/longhorn-tests
+rm -rf /opt/longhorn-tests/e2e /opt/longhorn-tests/manager
+cp -a /mnt/longhorn/e2e /opt/longhorn-tests/e2e
+cp -a /mnt/longhorn/manager /opt/longhorn-tests/manager
+chmod -R u+w /opt/longhorn-tests
+`)
 	h.run("linux-1", 5*time.Minute, "sh", "-ec", fmt.Sprintf(`
 mkdir -p /opt/lh-install /opt/longhorn-tests /var/lib/longhorn-extra/nfs-data
 rm -rf /opt/longhorn-tests/e2e /opt/longhorn-tests/manager
@@ -1243,6 +1262,7 @@ for d in docs:
     if d.get("kind") == "Deployment":
         ps = d["spec"]["template"]["spec"]
         ps["nodeSelector"] = {"kubernetes.io/hostname": "linux-1"}
+        ps["tolerations"] = [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]
         for v in ps.get("volumes", []):
             if v.get("name") == "nfs-data":
                 v.pop("emptyDir", None)
@@ -1255,7 +1275,20 @@ for d in docs:
 with open("/opt/lh-install/nfs-backupstore.yaml", "w") as f:
     yaml.safe_dump_all(docs, f)
 '
-sed 's|image: rustfs/rustfs:1.0.0|image: rustfs/rustfs:1.0.0\n        imagePullPolicy: Never|g' /mnt/longhorn/backupstores/rustfs-backupstore.yaml >/opt/lh-install/rustfs-backupstore.yaml
+python3 -c '
+import yaml
+with open("/mnt/longhorn/backupstores/rustfs-backupstore.yaml") as f:
+    docs = [d for d in yaml.safe_load_all(f) if d]
+for d in docs:
+    if d.get("kind") == "Deployment":
+        ps = d["spec"]["template"]["spec"]
+        ps["nodeSelector"] = {"kubernetes.io/hostname": "linux-1"}
+        ps["tolerations"] = [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]
+        for c in ps.get("containers", []) + ps.get("initContainers", []):
+            c["imagePullPolicy"] = "Never"
+with open("/opt/lh-install/rustfs-backupstore.yaml", "w") as f:
+    yaml.safe_dump_all(docs, f)
+'
 k0s kubectl apply -f /opt/lh-install/rustfs-backupstore.yaml
 k0s kubectl apply -f /opt/lh-install/nfs-backupstore.yaml
 
@@ -1270,6 +1303,10 @@ metadata:
 spec:
   nodeSelector:
     kubernetes.io/hostname: linux-1
+  tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
   containers:
   - name: httpd
     image: %s
@@ -1329,16 +1366,93 @@ subjects:
 - kind: ServiceAccount
   name: longhorn-test-service-account
   namespace: default
----
+%s
+%s
+EOF
+`, testRunnerPodManifest(RobotRunnerPod, "linux-1", true, media.E2ERunnerImage, media.EngineImageB),
+		testRunnerPodManifest(PytestRunnerPod, PytestRunnerNode, false, media.E2ERunnerImage, media.EngineImageB)))
+
+	waitLonghornAllNodesAndRunnerReady(t, h)
+}
+
+func waitLonghornAllNodesAndRunnerReady(t *testing.T, h *labExecHelper) {
+	t.Helper()
+	t.Log("waiting for Longhorn Manager, CSI, EngineImage capabilities, Backupstores, and E2E runner across all 5 nodes")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "deployment/longhorn-global-manager", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager-windows", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "deployment/longhorn-driver-deployer", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-plugin", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-proxy-windows", "--timeout=20s")
+	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-plugin-windows", "--timeout=20s")
+	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "kube-system", "rollout", "status", "deployment/snapshot-controller", "--timeout=20s")
+	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "rollout", "status", "deployment/longhorn-test-rustfs", "--timeout=20s")
+	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "rollout", "status", "deployment/longhorn-test-nfs", "--timeout=20s")
+	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "wait", "--for=condition=Ready", "pod/backing-image-httpd", "pod/"+RobotRunnerPod, "pod/"+PytestRunnerPod, "--timeout=20s")
+
+	// Verify all 5 Longhorn nodes + V1 InstanceManagers + EngineImage capabilities are Ready & Schedulable
+	h.waitCmd("linux-1", 6*time.Minute, "sh", "-ec", `
+k0s kubectl -n longhorn-system get nodes.longhorn.io -o json | python3 -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+names = {n["metadata"]["name"]: n for n in items}
+expected = {"linux-2", "linux-3", "linux-4", "windows-1", "windows-2"}
+assert expected.issubset(names.keys()), f"missing nodes: {expected - set(names.keys())}"
+for name in expected:
+    n = names[name]
+    conds = {c["type"]: c["status"] for c in (n.get("status", {}).get("conditions") or [])}
+    assert conds.get("Ready") == "True", f"{name} Ready={conds}"
+    assert conds.get("Schedulable") == "True", f"{name} Schedulable={conds}"
+    disks = n.get("status", {}).get("diskStatus") or {}
+    assert any(
+        {c["type"]: c["status"] for c in (d.get("conditions") or [])}.get("Schedulable") == "True"
+        for d in disks.values()
+    ), f"{name} has no schedulable disk: {disks}"
+'
+k0s kubectl -n longhorn-system get instancemanagers.longhorn.io -o json | python3 -c '
+import json, sys
+items = json.load(sys.stdin)["items"]
+running = {im["spec"]["nodeID"] for im in items if im.get("status", {}).get("currentState") == "running"}
+expected = {"linux-2", "linux-3", "linux-4", "windows-1", "windows-2"}
+assert expected.issubset(running), f"missing running IMs: {expected - running}"
+'
+k0s kubectl -n longhorn-system get engineimages.longhorn.io -o json | python3 -c '
+import json, sys
+ei = json.load(sys.stdin)["items"][0]["status"]
+assert ei.get("state") == "deployed", ei
+dep = ei.get("nodeDeploymentMap") or {}
+caps = ei.get("nodeCapabilities") or {}
+for name in ("linux-2", "linux-3", "linux-4", "windows-1", "windows-2"):
+    assert dep.get(name) is True, f"{name} not deployed in {dep}"
+for wn in ("windows-1", "windows-2"):
+    assert "workload-fs:ntfs" in caps.get(wn, {}).get("frontend", []), f"{wn} missing capabilities: {caps}"
+'
+`)
+}
+
+// testRunnerPodManifest renders a privileged Longhorn test runner Pod pinned to
+// node. The Robot runner lives on the tainted control plane; the pytest runner
+// must sit on a Longhorn worker because the manager integration tests attach
+// volumes to NODE_NAME and read their block devices locally.
+func testRunnerPodManifest(name, node string, controlPlane bool, runnerImage, windowsEngineImage string) string {
+	tolerations := ""
+	if controlPlane {
+		tolerations = `
+  tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule`
+	}
+	return fmt.Sprintf(`---
 apiVersion: v1
 kind: Pod
 metadata:
-  name: longhorn-test-runner
+  name: %s
   namespace: default
 spec:
   serviceAccountName: longhorn-test-service-account
   nodeSelector:
-    kubernetes.io/hostname: linux-1
+    kubernetes.io/hostname: %s%s
   containers:
   - name: runner
     image: %s
@@ -1347,10 +1461,14 @@ spec:
       privileged: true
     command: ["sleep", "infinity"]
     env:
+    - name: NODE_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: spec.nodeName
     - name: HOST_PROVIDER
       value: "labcontainers"
     - name: LABCONTAINERS_HOST_CONTROL_URL
-      value: "http://192.0.2.10:19555"
+      value: "http://%s:19555"
     - name: LONGHORN_BACKUPSTORE
       value: "s3://backupbucket@us-east-1/backupstore$rustfs-secret"
     - name: LONGHORN_BACKUPSTORE_POLL_INTERVAL
@@ -1395,63 +1513,5 @@ spec:
     hostPath:
       path: /tmp/test-report
       type: DirectoryOrCreate
-EOF
-`, media.E2ERunnerImage, media.EngineImageB))
-
-	waitLonghornAllNodesAndRunnerReady(t, h)
-}
-
-func waitLonghornAllNodesAndRunnerReady(t *testing.T, h *labExecHelper) {
-	t.Helper()
-	t.Log("waiting for Longhorn Manager, CSI, EngineImage capabilities, Backupstores, and E2E runner across all 5 nodes")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "deployment/longhorn-global-manager", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager-windows", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "deployment/longhorn-driver-deployer", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-plugin", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-proxy-windows", "--timeout=20s")
-	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-csi-plugin-windows", "--timeout=20s")
-	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "kube-system", "rollout", "status", "deployment/snapshot-controller", "--timeout=20s")
-	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "rollout", "status", "deployment/longhorn-test-rustfs", "--timeout=20s")
-	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "rollout", "status", "deployment/longhorn-test-nfs", "--timeout=20s")
-	h.waitCmd("linux-1", 4*time.Minute, "k0s", "kubectl", "-n", "default", "wait", "--for=condition=Ready", "pod/backing-image-httpd", "pod/longhorn-test-runner", "--timeout=20s")
-
-	// Verify all 5 Longhorn nodes + V1 InstanceManagers + EngineImage capabilities are Ready & Schedulable
-	h.waitCmd("linux-1", 6*time.Minute, "sh", "-ec", `
-k0s kubectl -n longhorn-system get nodes.longhorn.io -o json | python3 -c '
-import json, sys
-items = json.load(sys.stdin)["items"]
-names = {n["metadata"]["name"]: n for n in items}
-expected = {"linux-1", "linux-2", "linux-3", "windows-1", "windows-2"}
-assert expected.issubset(names.keys()), f"missing nodes: {expected - set(names.keys())}"
-for name in expected:
-    n = names[name]
-    conds = {c["type"]: c["status"] for c in (n.get("status", {}).get("conditions") or [])}
-    assert conds.get("Ready") == "True", f"{name} Ready={conds}"
-    assert conds.get("Schedulable") == "True", f"{name} Schedulable={conds}"
-    disks = n.get("status", {}).get("diskStatus") or {}
-    assert any(
-        {c["type"]: c["status"] for c in (d.get("conditions") or [])}.get("Schedulable") == "True"
-        for d in disks.values()
-    ), f"{name} has no schedulable disk: {disks}"
-'
-k0s kubectl -n longhorn-system get instancemanagers.longhorn.io -o json | python3 -c '
-import json, sys
-items = json.load(sys.stdin)["items"]
-running = {im["spec"]["nodeID"] for im in items if im.get("status", {}).get("currentState") == "running"}
-expected = {"linux-1", "linux-2", "linux-3", "windows-1", "windows-2"}
-assert expected.issubset(running), f"missing running IMs: {expected - running}"
-'
-k0s kubectl -n longhorn-system get engineimages.longhorn.io -o json | python3 -c '
-import json, sys
-ei = json.load(sys.stdin)["items"][0]["status"]
-assert ei.get("state") == "deployed", ei
-dep = ei.get("nodeDeploymentMap") or {}
-caps = ei.get("nodeCapabilities") or {}
-for name in ("linux-1", "linux-2", "linux-3", "windows-1", "windows-2"):
-    assert dep.get(name) is True, f"{name} not deployed in {dep}"
-for wn in ("windows-1", "windows-2"):
-    assert "workload-fs:ntfs" in caps.get(wn, {}).get("frontend", []), f"{wn} missing capabilities: {caps}"
-'
-`)
+`, name, node, tolerations, runnerImage, LinuxNodeIP, windowsEngineImage)
 }

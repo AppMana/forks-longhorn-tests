@@ -11,6 +11,7 @@ const (
 	LinuxNodeIP    = "192.0.2.10"
 	LinuxNode2IP   = "192.0.2.11"
 	LinuxNode3IP   = "192.0.2.12"
+	LinuxNode4IP   = "192.0.2.13"
 	WindowsNodeIP  = "192.0.2.20"
 	WindowsNode2IP = "192.0.2.21"
 	DataSubnet     = "192.0.2.0/24"
@@ -27,12 +28,26 @@ const (
 )
 
 var (
-	MultiNodeLinuxNames   = []string{"linux-1", "linux-2", "linux-3"}
-	MultiNodeWindowsNames = []string{"windows-1", "windows-2"}
-	MultiNodeIPs          = map[string]string{
+	// linux-1 is the tainted k0s control plane. It hosts the API, the test
+	// runner, backup stores and host control, and is never a Longhorn or e2e
+	// worker, so tests that drain, taint or reboot workers cannot take down
+	// the harness. linux-2..4 are the Linux Longhorn workers.
+	MultiNodeLinuxNames = []string{"linux-1", "linux-2", "linux-3", "linux-4"}
+	LinuxWorkerNames    = []string{"linux-2", "linux-3", "linux-4"}
+	// PytestRunnerNode hosts the manager integration runner. Those tests use
+	// the runner's own node as a Longhorn node, so it must be a worker.
+	PytestRunnerNode = "linux-2"
+	RobotRunnerPod   = "longhorn-test-runner"
+	// MultiNodeTopologyRevision labels checkpoints; change it whenever the
+	// node layout or base cluster shape changes.
+	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4"
+	PytestRunnerPod           = "longhorn-pytest-runner"
+	MultiNodeWindowsNames     = []string{"windows-1", "windows-2"}
+	MultiNodeIPs              = map[string]string{
 		"linux-1":   LinuxNodeIP,
 		"linux-2":   LinuxNode2IP,
 		"linux-3":   LinuxNode3IP,
+		"linux-4":   LinuxNode4IP,
 		"windows-1": WindowsNodeIP,
 		"windows-2": WindowsNode2IP,
 	}
@@ -140,6 +155,7 @@ func LonghornMultiNodeTopology(linuxImage, windowsImage, switchImage, qualISO, l
 				"linux-1":   vm(linuxImage, "8192", "6", linuxQEMUArgs),
 				"linux-2":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
 				"linux-3":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
+				"linux-4":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
 				"windows-1": vm(windowsImage, "12288", "8", windowsQEMUArgs),
 				"windows-2": vm(windowsImage, "12288", "8", windowsQEMUArgs),
 			},
@@ -149,6 +165,7 @@ func LonghornMultiNodeTopology(linuxImage, windowsImage, switchImage, qualISO, l
 				{Link: &links.LinkBriefRaw{Endpoints: []string{"linux-3:eth1", "switch:eth3"}}},
 				{Link: &links.LinkBriefRaw{Endpoints: []string{"windows-1:eth1", "switch:eth4"}}},
 				{Link: &links.LinkBriefRaw{Endpoints: []string{"windows-2:eth1", "switch:eth5"}}},
+				{Link: &links.LinkBriefRaw{Endpoints: []string{"linux-4:eth1", "switch:eth6"}}},
 			},
 		},
 	}
@@ -180,6 +197,7 @@ func LonghornMultiNodeSpecs() map[string]*labv1.NodeExtension {
 		"linux-1":   linuxDisks(64),
 		"linux-2":   linuxDisks(48),
 		"linux-3":   linuxDisks(48),
+		"linux-4":   linuxDisks(48),
 		"windows-1": windowsDisks(),
 		"windows-2": windowsDisks(),
 	}
