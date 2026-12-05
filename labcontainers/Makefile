@@ -44,7 +44,7 @@ test-pytest:
 	LABCONTAINERS_RUN_PYTEST=1 \
 	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
-	$(GO) test -v -timeout 90m -run '^TestMixedClusterPytestIntegrationSuite$$' .
+	$(GO) test -v -timeout 8h -run '^TestMixedClusterPytestIntegrationSuite$$' .
 
 test-windows-extended:
 	LABCONTAINERS_RUN_WINDOWS_EXTENDED=1 \

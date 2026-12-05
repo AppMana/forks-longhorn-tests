@@ -192,7 +192,7 @@ func TestMixedClusterPytestIntegrationSuite(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_PYTEST") != "1" {
 		t.Skip("set LABCONTAINERS_RUN_PYTEST=1 to run the pytest integration suite on the mixed cluster")
 	}
-	_, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
+	_, _, h, meta := attachSavedMultiNodeSession(t, 8*time.Hour)
 	restoreCleanLH1130IfRequested(t, h, meta)
 
 	if customExpr := os.Getenv("LABCONTAINERS_PYTEST_ARGS"); customExpr != "" {
@@ -210,13 +210,16 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 		return
 	}
 
+	// Coretest is upstream's CI selection (manager/integration/deploy/test.yaml
+	// "-m coretest"); RWX and Orphan run their whole files.
 	pytestGroups := []struct {
-		name string
-		expr string
+		name    string
+		expr    string
+		timeout time.Duration
 	}{
-		{"BasicAndSnapshots", "-v -s --junitxml=/tmp/test-report/pytest-basic.xml test_basic.py -k 'test_volume_basic or test_volume_iscsi_basic or test_snapshot or test_backup or test_volume_RW_with_recurring_jobs'"},
-		{"CSIAndCloning", "-v -s --junitxml=/tmp/test-report/pytest-csi.xml test_csi.py test_cloning.py -k 'test_csi_mount_volume or test_csi_io or test_cloning_basic'"},
-		{"RWXAndOrphanAndNode", "-v -s --junitxml=/tmp/test-report/pytest-mixed.xml test_rwx.py test_orphan.py test_node.py -k 'test_rwx_basic or test_orphan or test_node_Scheduling'"},
+		{"Coretest", "-v -s --junitxml=/tmp/test-report/pytest-coretest.xml -m coretest", 4 * time.Hour},
+		{"RWX", "-v -s --junitxml=/tmp/test-report/pytest-rwx.xml test_rwx.py", 90 * time.Minute},
+		{"Orphan", "-v -s --junitxml=/tmp/test-report/pytest-orphan.xml test_orphan.py", 90 * time.Minute},
 	}
 	for _, pg := range pytestGroups {
 		pg := pg
@@ -227,9 +230,9 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
 '`, pg.expr)
-			r := h.execRaw("linux-1", 45*time.Minute, "sh", "-ec", cmd)
+			r := h.execRaw("linux-1", pg.timeout, "sh", "-ec", cmd)
 			t.Logf("pytest (%s) output:\n%s\n%s", pg.name, r.GetStdout(), r.GetStderr())
-			saveSuiteReport(t, h, meta.StateDir, "pytest", "ls -1t /tmp/test-report/pytest-*.xml 2>/dev/null | head -n1 | xargs -r cat", pg.name+".xml")
+			saveSuiteReport(t, h, meta.StateDir, "pytest", "k0s kubectl exec -n default "+PytestRunnerPod+" -- cat /tmp/test-report/pytest-"+strings.ToLower(pg.name)+".xml", pg.name+".xml")
 			if r.GetExitCode() != 0 {
 				t.Fatalf("pytest (%s) failed with exit %d", pg.name, r.GetExitCode())
 			}
