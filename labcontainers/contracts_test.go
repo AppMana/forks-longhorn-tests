@@ -425,3 +425,12 @@ func TestRobotRunsGracefullyInOwnReportDir(t *testing.T) {
 		t.Fatalf("Robot suites must exclude destructive tags, got %v", robotDestructiveTags)
 	}
 }
+
+// TestHelmExtractionUsesContainerdImageName runs the runner image under the
+// name containerd stores it by; ctr does not normalize short Docker names.
+func TestHelmExtractionUsesContainerdImageName(t *testing.T) {
+	script := helmExtractScript("longhornio/longhorn-e2e-test:lab")
+	if !strings.Contains(script, " run --rm docker.io/longhornio/longhorn-e2e-test:lab extract-helm ") {
+		t.Fatalf("helm extraction must use the fully qualified image name:\n%s", script)
+	}
+}

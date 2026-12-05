@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/appmana/labcontainers/pkg/client"
+	"github.com/distribution/reference"
 )
 
 func restoreCleanLH1130IfRequested(t *testing.T, h *labExecHelper, meta savedMultiNodeSession) {
@@ -743,11 +744,7 @@ k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/li
 	}
 
 	// Copy helm binary from e2e runner image onto linux-1 /usr/local/bin/helm
-	h.run("linux-1", 2*time.Minute, "sh", "-ec", fmt.Sprintf(`
-k0s ctr --address /run/k0s/containerd.sock --namespace=k8s.io run --rm %s extract-helm cat /usr/local/bin/helm >/usr/local/bin/helm
-chmod 0755 /usr/local/bin/helm
-k0s kubectl config view --raw >/root/.kube-config
-`, meta.Media.E2ERunnerImage))
+	h.run("linux-1", 2*time.Minute, "sh", "-ec", helmExtractScript(meta.Media.E2ERunnerImage))
 
 	// 1. Install Longhorn v1.12.2 via Helm with production-equivalent values + kube-system/csi-proxy:v1.1.2 on Windows!
 	t.Log("installing Longhorn v1.12.2 + kube-system/csi-proxy:v1.1.2 + active RWO, RWX, BackingImage, and extra-disk workloads")
@@ -1390,4 +1387,18 @@ func TestExecOnKeptNode(t *testing.T) {
 	if r.GetExitCode() != 0 {
 		t.Fatalf("exit %d", r.GetExitCode())
 	}
+}
+
+// helmExtractScript copies helm out of the e2e runner image. ctr looks images
+// up by the exact stored name, which is the normalized docker.io form.
+func helmExtractScript(image string) string {
+	named, err := reference.ParseNormalizedNamed(image)
+	if err == nil {
+		image = named.String()
+	}
+	return fmt.Sprintf(`
+k0s ctr --address /run/k0s/containerd.sock --namespace=k8s.io run --rm %s extract-helm cat /usr/local/bin/helm >/usr/local/bin/helm
+chmod 0755 /usr/local/bin/helm
+k0s kubectl config view --raw >/root/.kube-config
+`, image)
 }
