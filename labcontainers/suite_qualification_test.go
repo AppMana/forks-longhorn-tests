@@ -288,7 +288,7 @@ func (h *labExecHelper) dumpDiagnosticsOnFailure(stateDir string) {
 			"events.txt":           "k0s kubectl get events -A --sort-by=.lastTimestamp",
 			"longhorn-nodes.yaml":  "k0s kubectl -n longhorn-system get nodes.longhorn.io,instancemanagers.longhorn.io,engineimages.longhorn.io -o yaml",
 			"longhorn-volumes.txt": "k0s kubectl -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io -o wide",
-			"not-running-pods.txt": "for p in $(k0s kubectl get pods -A --no-headers | awk '$4 != \"Running\" && $4 != \"Completed\" {print $1\"/\"$2}'); do echo \"== $p\"; k0s kubectl -n ${p%%/*} describe pod ${p#*/} | tail -40; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --tail=80 2>&1; done",
+			"not-running-pods.txt": "for p in $(k0s kubectl get pods -A --no-headers | awk '$4 != \"Running\" && $4 != \"Completed\" {print $1\"/\"$2}'); do echo \"== $p\"; k0s kubectl -n ${p%%/*} describe pod ${p#*/} | tail -40; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --tail=80 2>&1; echo \"-- previous\"; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --previous --tail=80 2>&1; done",
 		}
 		for name, script := range cmds {
 			r, err := h.c.RPC().Exec(dctx, &labv1.ExecRequest{
@@ -1140,6 +1140,7 @@ func renderWindowsV1Manifest(raw []byte, media multiNodeMediaMetadata, firewallC
 	s = strings.ReplaceAll(s, "value: LocalSubnet", fmt.Sprintf("value: %q", firewallCIDRs))
 	s = strings.ReplaceAll(s, `value: "10.244.0.0/16,10.96.0.0/12"`, fmt.Sprintf("value: %q", firewallCIDRs))
 	s = strings.ReplaceAll(s, "imagePullPolicy: IfNotPresent", "imagePullPolicy: Never")
+	s = strings.ReplaceAll(s, "- name: KUBELET_ROOT_DIR\n              value: C:\\var\\lib\\kubelet\n", "- name: KUBELET_ROOT_DIR\n              value: "+K0sWindowsKubeletRoot+"\n")
 	return []byte(s)
 }
 

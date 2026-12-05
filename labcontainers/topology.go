@@ -21,6 +21,9 @@ const (
 	LinuxDataDiskName  = "lh-linux"
 	LinuxExtraDiskName = "lh-extra"
 	WindowsReFSDisk    = "lh-refs"
+
+	// K0sWindowsKubeletRoot is the kubelet --root-dir k0s gives Windows workers.
+	K0sWindowsKubeletRoot = `C:\var\lib\k0s\kubelet`
 )
 
 var (

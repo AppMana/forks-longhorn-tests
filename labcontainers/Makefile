@@ -13,10 +13,10 @@ LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
 
 export GOWORK := off
 
-.PHONY: test-contracts media provision test-robot test-pytest test-windows-extended test-upgrade qualify-all clean-session
+.PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot)$$' .
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
@@ -63,3 +63,8 @@ clean-session:
 	$(GO) test -v -timeout 10m -run '^TestCleanupMultiNodeMixedCluster$$' .
 
 qualify-all: test-contracts provision test-robot test-pytest test-windows-extended test-upgrade
+
+exec:
+	@LABCONTAINERS_EXEC_NODE="$(NODE)" LABCONTAINERS_EXEC_CMD="$(CMD)" \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -count=1 -timeout 10m -run '^TestExecOnKeptNode$$' .

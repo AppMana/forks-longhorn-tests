@@ -190,9 +190,6 @@ func TestWindowsManagerFirewallReconciliation(t *testing.T) {
 	if !strings.Contains(string(addonBytes), "LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES") {
 		t.Errorf("deploy/longhorn-windows-v1.yaml must configure LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES on longhorn-manager-windows")
 	}
-	if strings.Count(string(addonBytes), `C:\var\lib\k0s\kubelet\plugins_registry`) < 3 {
-		t.Errorf("deploy/longhorn-windows-v1.yaml must auto-detect k0s Windows kubelet root (C:\\var\\lib\\k0s\\kubelet) across csi-proxy, node-driver-registrar, and longhorn-csi-plugin")
-	}
 
 	valuesPath := filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1-values.yaml")
 	valuesBytes, err := os.ReadFile(valuesPath)
@@ -248,6 +245,122 @@ func TestDynamicDriverAndNodeControllerMixedOSSafety(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), `linuxNodeSelector[corev1.LabelOSStable] = "linux"`) {
 			t.Errorf("%s must pin Linux-only system-managed pods to kubernetes.io/os=linux", relPath)
+		}
+	}
+}
+
+type windowsCSIContainer struct {
+	daemonSet string
+	name      string
+	command   []string
+	args      []string
+	env       map[string]string
+}
+
+func windowsCSIContainers(t *testing.T, raw []byte) []windowsCSIContainer {
+	t.Helper()
+	var out []windowsCSIContainer
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	for {
+		var doc struct {
+			Kind     string `yaml:"kind"`
+			Metadata struct {
+				Name string `yaml:"name"`
+			} `yaml:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Containers []struct {
+							Name    string   `yaml:"name"`
+							Command []string `yaml:"command"`
+							Args    []string `yaml:"args"`
+							Env     []struct {
+								Name  string `yaml:"name"`
+								Value string `yaml:"value"`
+							} `yaml:"env"`
+						} `yaml:"containers"`
+					} `yaml:"spec"`
+				} `yaml:"template"`
+			} `yaml:"spec"`
+		}
+		err := dec.Decode(&doc)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Kind != "DaemonSet" || (doc.Metadata.Name != "longhorn-csi-proxy-windows" && doc.Metadata.Name != "longhorn-csi-plugin-windows") {
+			continue
+		}
+		for _, c := range doc.Spec.Template.Spec.Containers {
+			env := map[string]string{}
+			for _, e := range c.Env {
+				env[e.Name] = e.Value
+			}
+			out = append(out, windowsCSIContainer{doc.Metadata.Name, c.Name, c.Command, c.Args, env})
+		}
+	}
+	if len(out) != 3 {
+		t.Fatalf("expected 3 Windows CSI containers (csi-proxy, node-driver-registrar, longhorn-csi-plugin), found %d", len(out))
+	}
+	return out
+}
+
+// TestWindowsCSIKubeletRootFromEnv guards the Windows CSI entrypoints. An
+// inline multi-line PowerShell -Command script that probed for the k0s
+// kubelet root exited 0 with no output under containerd HostProcess on a live
+// mixed cluster, so all three containers crash-looped. Each container now runs
+// its binary directly through cmd.exe and takes every kubelet path from
+// KUBELET_ROOT_DIR, which defaults to the stock kubelet root.
+func TestWindowsCSIKubeletRootFromEnv(t *testing.T) {
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	raw, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range windowsCSIContainers(t, raw) {
+		id := c.daemonSet + "/" + c.name
+		if strings.Join(c.command, " ") != `C:\Windows\System32\cmd.exe /S /C` {
+			t.Errorf("%s command = %q; want cmd.exe /S /C running the binary directly", id, c.command)
+		}
+		for _, a := range c.args {
+			if strings.Contains(a, "\n") || strings.Contains(strings.ToLower(a), "powershell") {
+				t.Errorf("%s has an inline script argument %q", id, a)
+			}
+		}
+		if got := c.env["KUBELET_ROOT_DIR"]; got != `C:\var\lib\kubelet` {
+			t.Errorf("%s KUBELET_ROOT_DIR = %q; want default C:\\var\\lib\\kubelet", id, got)
+		}
+		all := append(append([]string{}, c.args...), func() []string {
+			var v []string
+			for k, val := range c.env {
+				if k != "KUBELET_ROOT_DIR" {
+					v = append(v, val)
+				}
+			}
+			return v
+		}()...)
+		for _, v := range all {
+			if strings.Contains(strings.ToLower(v), `c:\var\lib\kubelet`) {
+				t.Errorf("%s hard-codes the kubelet root in %q; derive it from $(KUBELET_ROOT_DIR)", id, v)
+			}
+		}
+	}
+}
+
+// TestRenderWindowsV1ManifestUsesK0sKubeletRoot checks the lab renders the
+// k0s Windows kubelet root into every Windows CSI container.
+func TestRenderWindowsV1ManifestUsesK0sKubeletRoot(t *testing.T) {
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	raw, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered := renderWindowsV1Manifest(raw, multiNodeMediaMetadata{}, DataSubnet)
+	for _, c := range windowsCSIContainers(t, rendered) {
+		if got := c.env["KUBELET_ROOT_DIR"]; got != K0sWindowsKubeletRoot {
+			t.Errorf("%s/%s KUBELET_ROOT_DIR = %q after render; want %q", c.daemonSet, c.name, got, K0sWindowsKubeletRoot)
 		}
 	}
 }
