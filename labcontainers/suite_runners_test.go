@@ -54,6 +54,9 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		t.Fatal(err)
 	}
+	if !meta.Ready && os.Getenv("LABCONTAINERS_CLEANUP_MULTINODE") != "1" {
+		t.Fatalf("session %s in %s did not finish provisioning; run make clean-session and make provision", meta.SessionID, stateDir)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	c, err := client.Dial(ctx, meta.Socket)
 	if err != nil {

@@ -45,10 +45,22 @@ type savedMultiNodeSession struct {
 	BaseCheckpointDir   string                 `json:"baseCheckpointDir"`
 	LH1130CheckpointDir string                 `json:"lh1130CheckpointDir"`
 	Media               multiNodeMediaMetadata `json:"media"`
+	Ready               bool                   `json:"ready"`
 }
 
 func multiNodeSessionFile(stateDir string) string {
 	return filepath.Join(filepath.Clean(stateDir), "multinode-session.json")
+}
+
+func writeMultiNodeSession(t *testing.T, meta savedMultiNodeSession) {
+	t.Helper()
+	raw, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(multiNodeSessionFile(meta.StateDir), raw, 0644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func allMultiNodeVMs() []string {
@@ -582,6 +594,17 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	baseCheckpointDir := filepath.Join(stateDir, "checkpoints", "base-k0s")
 	lh1130CheckpointDir := filepath.Join(stateDir, "checkpoints", "lh-1130-ready")
 
+	// Record the session before provisioning so a failed provision can still
+	// be torn down with `make clean-session`; suites require Ready.
+	meta := savedMultiNodeSession{
+		Socket:              c.Socket(),
+		StateDir:            stateDir,
+		SessionID:           lab.ID(),
+		BaseCheckpointDir:   baseCheckpointDir,
+		LH1130CheckpointDir: lh1130CheckpointDir,
+	}
+	writeMultiNodeSession(t, meta)
+
 	var media multiNodeMediaMetadata
 	if resumeID != "" && os.Getenv("LABCONTAINERS_SKIP_BASE_RESTORE") == "1" {
 		t.Log("using live resumed 5-VM cluster directly")
@@ -623,23 +646,25 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	h.waitAllK8sNodesReady(5 * time.Minute)
 	waitLonghornAllNodesAndRunnerReady(t, h)
 
-	meta := savedMultiNodeSession{
-		Socket:              c.Socket(),
-		StateDir:            stateDir,
-		SessionID:           lab.ID(),
-		BaseCheckpointDir:   baseCheckpointDir,
-		LH1130CheckpointDir: lh1130CheckpointDir,
-		Media:               media,
-	}
-	rawMeta, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(multiNodeSessionFile(stateDir), rawMeta, 0644); err != nil {
-		t.Fatal(err)
-	}
+	meta.Media = media
+	meta.Ready = true
+	writeMultiNodeSession(t, meta)
 	t.Logf("5-node mixed-OS cluster provisioned, checkpointed, and ready: %s", multiNodeSessionFile(stateDir))
 }
+
+// linuxBundleImportScript imports the k0s/Calico air-gap bundles itself
+// before removing them from /var/lib/k0s/images. k0s imports that directory
+// asynchronously after the worker starts; deleting the tars as soon as
+// containerd answers lost that race, leaving every Linux node without the
+// pinned pause image and kubelet trying to pull it from the network.
+const linuxBundleImportScript = `
+for f in /mnt/qualification/linux-*.tar; do
+  k0s ctr --namespace=k8s.io images import --platform=linux/amd64 "$f" >/dev/null
+done
+k0s ctr --namespace=k8s.io images ls -q | grep -q '^quay.io/k0sproject/pause@sha256:3fd84d58de3c3c61df545c1597fb76427a014a60778538225776e619214e8e90$' \
+  || { echo "pinned k0s pause image missing after bundle import" >&2; k0s ctr --namespace=k8s.io images ls -q >&2; exit 1; }
+rm -f /var/lib/k0s/images/*.tar
+`
 
 func provisionColdMultiNodeBaseCluster(t *testing.T, ctx context.Context, h *labExecHelper, rtSpec runtimeInputSpec, rtTx, rtCfg []byte) multiNodeMediaMetadata {
 	t.Helper()
@@ -971,8 +996,7 @@ $stage | ConvertTo-Json -Compress
 					return
 				}
 				h.waitCmd(ln, 3*time.Minute, "k0s", "ctr", "--namespace=k8s.io", "version")
-				r = h.execRaw(ln, 8*time.Minute, "sh", "-ec", `
-rm -f /var/lib/k0s/images/*.tar
+				r = h.execRaw(ln, 8*time.Minute, "sh", "-ec", linuxBundleImportScript+`
 for f in /mnt/longhorn/linux-longhorn.tar /mnt/longhorn/linux-workloads.tar; do
   k0s ctr --namespace=k8s.io images import --platform=linux/amd64 "$f" >/dev/null
 done
@@ -982,8 +1006,7 @@ done
 					return
 				}
 			} else {
-				r := h.execRaw("linux-1", 10*time.Minute, "sh", "-ec", `
-rm -f /var/lib/k0s/images/*.tar
+				r := h.execRaw("linux-1", 10*time.Minute, "sh", "-ec", linuxBundleImportScript+`
 for f in /mnt/longhorn/linux-longhorn.tar /mnt/longhorn/linux-workloads.tar /mnt/longhorn/linux-e2e-runner.tar; do
   k0s ctr --namespace=k8s.io images import --platform=linux/amd64 "$f" >/dev/null
 done
