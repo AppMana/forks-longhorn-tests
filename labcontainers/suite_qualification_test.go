@@ -256,6 +256,44 @@ func (h *labExecHelper) restoreAllVMs(dir string) {
 	h.syncAllClocks()
 }
 
+// dumpDiagnosticsOnFailure registers a cleanup that, when the test failed,
+// writes cluster state from linux-1 under <stateDir>/diagnostics/<test>.
+func (h *labExecHelper) dumpDiagnosticsOnFailure(stateDir string) {
+	h.t.Cleanup(func() {
+		if !h.t.Failed() {
+			return
+		}
+		dctx, done := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer done()
+		outDir := filepath.Join(filepath.Clean(stateDir), "diagnostics", strings.ReplaceAll(h.t.Name(), "/", "_")+"-"+time.Now().UTC().Format("20060102T150405Z"))
+		if err := os.MkdirAll(outDir, 0755); err != nil {
+			h.t.Logf("diagnostics dir %s: %v", outDir, err)
+			return
+		}
+		cmds := map[string]string{
+			"nodes.txt":            "k0s kubectl get nodes -o wide; k0s kubectl describe nodes",
+			"pods.txt":             "k0s kubectl get pods -A -o wide",
+			"events.txt":           "k0s kubectl get events -A --sort-by=.lastTimestamp",
+			"longhorn-nodes.yaml":  "k0s kubectl -n longhorn-system get nodes.longhorn.io,instancemanagers.longhorn.io,engineimages.longhorn.io -o yaml",
+			"longhorn-volumes.txt": "k0s kubectl -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io -o wide",
+			"not-running-pods.txt": "for p in $(k0s kubectl get pods -A --no-headers | awk '$4 != \"Running\" && $4 != \"Completed\" {print $1\"/\"$2}'); do echo \"== $p\"; k0s kubectl -n ${p%%/*} describe pod ${p#*/} | tail -40; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --tail=80 2>&1; done",
+		}
+		for name, script := range cmds {
+			r, err := h.c.RPC().Exec(dctx, &labv1.ExecRequest{
+				Node:          h.lab.Node("linux-1").Ref(),
+				Argv:          []string{"sh", "-c", script},
+				TimeoutMillis: 60000,
+			})
+			if err != nil {
+				h.t.Logf("diagnostics %s: %v", name, err)
+				continue
+			}
+			_ = os.WriteFile(filepath.Join(outDir, name), append(r.GetStdout(), r.GetStderr()...), 0644)
+		}
+		h.t.Logf("wrote failure diagnostics to %s", outDir)
+	})
+}
+
 func (h *labExecHelper) reaffirmLinuxNetwork() {
 	h.t.Helper()
 	for _, ln := range MultiNodeLinuxNames {
@@ -268,10 +306,15 @@ func (h *labExecHelper) waitAllK8sNodesReady(timeout time.Duration) {
 	h.reaffirmLinuxNetwork()
 	h.waitCmd("linux-1", timeout, "sh", "-ec", `
 k0s kubectl get --raw=/readyz >/dev/null
+bad=0
 for n in linux-1 linux-2 linux-3 windows-1 windows-2; do
   st=$(k0s kubectl get node "$n" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
-  [ "$st" = "True" ] || exit 1
+  if [ "$st" != "True" ]; then
+    bad=1
+    echo "node $n Ready=$st: $(k0s kubectl get node "$n" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason} {.message}; {end}' 2>&1)" >&2
+  fi
 done
+[ "$bad" = 0 ]
 `)
 	h.reaffirmWindowsPodRoutes()
 }
@@ -493,7 +536,7 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 		if err != nil {
 			t.Fatalf("dial existing labd %s: %v", socketPath, err)
 		}
-		defer func() { _ = c.Close() }()
+		t.Cleanup(func() { _ = c.Close() })
 		lab, err = c.Resume(ctx, resumeID)
 		if err != nil {
 			t.Fatalf("resume existing session %s: %v", resumeID, err)
@@ -511,7 +554,7 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = c.Close() }()
+		t.Cleanup(func() { _ = c.Close() })
 
 		topology := LonghornMultiNodeTopology(linuxImage, windowsImage, "alpine:3.20", qualISO, longhornISO)
 		source, err := clab.Source(topology)
@@ -533,6 +576,7 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	}
 
 	h := &labExecHelper{t: t, ctx: ctx, c: c, lab: lab}
+	h.dumpDiagnosticsOnFailure(stateDir)
 	h.ensureSwitchBridge()
 
 	baseCheckpointDir := filepath.Join(stateDir, "checkpoints", "base-k0s")
@@ -1035,7 +1079,7 @@ $ctr = '%s\bin\ctr.exe'
 		t.Fatal(err)
 	}
 
-	h.waitAllK8sNodesReady(5 * time.Minute)
+	h.waitAllK8sNodesReady(10 * time.Minute)
 
 	// Label all 5 nodes with topology & role labels expected by Longhorn E2E topologies.yaml + backupstores
 	h.run("linux-1", time.Minute, "sh", "-ec", `

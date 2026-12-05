@@ -76,6 +76,7 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 		cancel()
 	})
 	h := &labExecHelper{t: t, ctx: ctx, c: c, lab: lab}
+	h.dumpDiagnosticsOnFailure(stateDir)
 	return ctx, cancel, h, meta
 }
 
