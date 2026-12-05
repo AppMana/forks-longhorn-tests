@@ -75,6 +75,11 @@ type labExecHelper struct {
 	lab *client.Session
 }
 
+// forT returns a helper bound to t, so a failing subtest stops only itself.
+func (h *labExecHelper) forT(t *testing.T) *labExecHelper {
+	return &labExecHelper{t: t, ctx: h.ctx, c: h.c, lab: h.lab}
+}
+
 func (h *labExecHelper) psArgs(script string) []string {
 	return []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; " + script}
 }
@@ -294,12 +299,14 @@ func (h *labExecHelper) dumpDiagnosticsOnFailure(stateDir string) {
 			return
 		}
 		cmds := map[string]string{
-			"nodes.txt":            "k0s kubectl get nodes -o wide; k0s kubectl describe nodes",
-			"pods.txt":             "k0s kubectl get pods -A -o wide",
-			"events.txt":           "k0s kubectl get events -A --sort-by=.lastTimestamp",
-			"longhorn-nodes.yaml":  "k0s kubectl -n longhorn-system get nodes.longhorn.io,instancemanagers.longhorn.io,engineimages.longhorn.io -o yaml",
-			"longhorn-volumes.txt": "k0s kubectl -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io -o wide",
-			"not-running-pods.txt": "for p in $(k0s kubectl get pods -A --no-headers | awk '$4 != \"Running\" && $4 != \"Completed\" {print $1\"/\"$2}'); do echo \"== $p\"; k0s kubectl -n ${p%%/*} describe pod ${p#*/} | tail -40; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --tail=80 2>&1; echo \"-- previous\"; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --previous --tail=80 2>&1; done",
+			"nodes.txt":               "k0s kubectl get nodes -o wide; k0s kubectl describe nodes",
+			"pods.txt":                "k0s kubectl get pods -A -o wide",
+			"events.txt":              "k0s kubectl get events -A --sort-by=.lastTimestamp",
+			"longhorn-nodes.yaml":     "k0s kubectl -n longhorn-system get nodes.longhorn.io,instancemanagers.longhorn.io,engineimages.longhorn.io -o yaml",
+			"longhorn-volumes.txt":    "k0s kubectl -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io -o wide",
+			"longhorn-logs.txt":       "for p in $(k0s kubectl -n longhorn-system get pods --no-headers -o custom-columns=N:.metadata.name | grep -E '^(longhorn-manager|instance-manager|bim-|backing-image-|longhorn-csi-plugin|share-manager)'); do echo \"== $p\"; k0s kubectl -n longhorn-system logs $p --all-containers --timestamps --since=30m --tail=600 2>&1; done",
+			"longhorn-resources.yaml": "k0s kubectl -n longhorn-system get volumes.longhorn.io,engines.longhorn.io,replicas.longhorn.io,backingimages.longhorn.io,backingimagemanagers.longhorn.io -o yaml",
+			"not-running-pods.txt":    "for p in $(k0s kubectl get pods -A --no-headers | awk '$4 != \"Running\" && $4 != \"Completed\" {print $1\"/\"$2}'); do echo \"== $p\"; k0s kubectl -n ${p%%/*} describe pod ${p#*/} | tail -40; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --tail=80 2>&1; echo \"-- previous\"; k0s kubectl -n ${p%%/*} logs ${p#*/} --all-containers --previous --tail=80 2>&1; done",
 		}
 		for name, script := range cmds {
 			r, err := h.c.RPC().Exec(dctx, &labv1.ExecRequest{

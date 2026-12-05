@@ -148,10 +148,12 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	}
 
 	t.Run("WindowsV1FullTopology", func(t *testing.T) {
+		h := h.forT(t)
 		runRobotCommand(t, h, meta, "WindowsV1FullTopology", "full", 90*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
 	})
 
 	t.Run("WindowsV1LinuxMixedReplicaTopology", func(t *testing.T) {
+		h := h.forT(t)
 		runRobotCommand(t, h, meta, "WindowsV1LinuxMixedReplicaTopology", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
 	})
 
@@ -180,6 +182,7 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	for _, sc := range coreSuites {
 		sc := sc
 		t.Run(sc.name, func(t *testing.T) {
+			h := h.forT(t)
 			runRobotCommand(t, h, meta, sc.name, "linux", 75*time.Minute, append(sc.args, robotDestructiveTags...)...)
 		})
 	}
@@ -224,6 +227,7 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 	for _, pg := range pytestGroups {
 		pg := pg
 		t.Run(pg.name, func(t *testing.T) {
+			h := h.forT(t)
 			cmd := fmt.Sprintf(`
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
@@ -254,6 +258,7 @@ func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
 
 	// 1. Air-gapped BackingImage creation + volume attachment on mixed cluster (proving zero Windows disk selection!)
 	t.Run("BackingImageMixedOSCoexistence", func(t *testing.T) {
+		h := h.forT(t)
 		h.run("linux-1", 4*time.Minute, "sh", "-ec", `
 bi_ip=$(k0s kubectl -n default get svc backing-image-svc -o jsonpath='{.spec.clusterIP}')
 cat <<EOF | k0s kubectl apply -f -
@@ -280,6 +285,7 @@ print(len(vals) >= 3 and all(x == "ready" for x in vals))
   [ "$ready" = "True" ] && break
   sleep 2
 done
+[ "$ready" = "True" ] || { k0s kubectl -n longhorn-system get backingimage bi-mixed-parrot -o yaml >&2; echo "backing image copies not ready" >&2; exit 1; }
 # Verify zero BackingImageManager or BackingImageDataSource pods landed on Windows nodes
 k0s kubectl -n longhorn-system get pods -o json | python3 -c '
 import json, sys
@@ -352,6 +358,7 @@ k0s kubectl -n longhorn-system delete backingimage bi-mixed-parrot --wait=true
 
 	// 2. Windows NTFS Snapshot Create, Snapshot Purge, Snapshot Revert, S3 Backup & Restore, and CSI PVC Clone!
 	t.Run("WindowsNTFSSnapshotRevertBackupRestoreAndClone", func(t *testing.T) {
+		h := h.forT(t)
 		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
 # Configure Longhorn default S3 backup target pointing to in-cluster RustFS
 k0s kubectl -n longhorn-system patch backuptarget default --type=merge -p '{"spec":{"backupTargetURL":"s3://backupbucket@us-east-1/backupstore","credentialSecret":"rustfs-secret","pollInterval":"5s"}}'
@@ -594,6 +601,7 @@ k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ign
 
 	// 3. Windows kubectl drain failover (windows-1 -> windows-2) + abrupt Windows & Linux VM Crash recovery!
 	t.Run("WindowsDrainFailoverAndAbruptVMCrashRecovery", func(t *testing.T) {
+		h := h.forT(t)
 		h.run("linux-1", 5*time.Minute, "sh", "-ec", `
 cat <<'EOF' | k0s kubectl apply -f -
 apiVersion: v1
