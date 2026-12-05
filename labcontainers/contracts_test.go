@@ -401,8 +401,15 @@ func TestControlPlaneIsolatedFromLonghornWorkers(t *testing.T) {
 		t.Fatalf("pytest runner must not tolerate the control-plane taint:\n%s", pytest)
 	}
 	for _, m := range []string{robot, pytest} {
-		if !strings.Contains(m, "fieldPath: spec.nodeName") {
-			t.Fatalf("runner must expose NODE_NAME from spec.nodeName:\n%s", m)
+		for _, want := range []string{
+			"fieldPath: spec.nodeName",
+			"name: LONGHORN_UPGRADE_TEST_ENGINE_IMAGE\n      value: \"engine:test\"",
+			"value: \"http://backing-image-svc.default.svc/parrot.qcow2\"",
+			"value: \"http://backing-image-svc.default.svc/parrot.raw\"",
+		} {
+			if !strings.Contains(m, want) {
+				t.Fatalf("runner manifest missing %q:\n%s", want, m)
+			}
 		}
 	}
 }

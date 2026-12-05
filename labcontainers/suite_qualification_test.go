@@ -1484,6 +1484,12 @@ spec:
       value: "%s"
     - name: WINDOWS_SANDBOX_PROBE_IMAGE
       value: "registry.k8s.io/pause:3.9"
+    - name: LONGHORN_UPGRADE_TEST_ENGINE_IMAGE
+      value: "%s"
+    - name: LONGHORN_BACKING_IMAGE_QCOW2_URL
+      value: "http://backing-image-svc.default.svc/parrot.qcow2"
+    - name: LONGHORN_BACKING_IMAGE_RAW_URL
+      value: "http://backing-image-svc.default.svc/parrot.raw"
     - name: ARCH
       value: "amd64"
     volumeMounts:
@@ -1520,5 +1526,5 @@ spec:
     hostPath:
       path: /tmp/test-report
       type: DirectoryOrCreate
-`, name, node, tolerations, runnerImage, LinuxNodeIP, windowsEngineImage)
+`, name, node, tolerations, runnerImage, LinuxNodeIP, windowsEngineImage, windowsEngineImage)
 }
