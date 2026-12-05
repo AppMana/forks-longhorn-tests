@@ -47,6 +47,9 @@ LINUX_SIDECARS_AND_WORKLOADS = [
     "ubuntu:22.04",
     "ubuntu:16.04",
     "openeuler/fio:3.41-oe2403sp2",
+    "nginx:stable-alpine",
+    "litmuschaos/go-runner:3.27.0",
+    "nicolaka/netshoot:v0.15",
 ]
 
 LINUX_V1122_IMAGES = [
