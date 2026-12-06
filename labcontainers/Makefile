@@ -16,7 +16,7 @@ export GOWORK := off
 .PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes)$$' .
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"

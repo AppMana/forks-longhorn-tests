@@ -2,7 +2,11 @@ package labcontainers
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	native "github.com/k0sproject/k0s/pkg/apis/k0s/v1beta1"
 	"github.com/srl-labs/containerlab/links"
 	"gopkg.in/yaml.v3"
 )
@@ -315,6 +320,31 @@ func windowsCSIContainers(t *testing.T, raw []byte) []windowsCSIContainer {
 // mixed cluster, so all three containers crash-looped. Each container now runs
 // its binary directly through cmd.exe and takes every kubelet path from
 // KUBELET_ROOT_DIR, which defaults to the stock kubelet root.
+// TestWindowsNodeClusterDNSRule pins the Windows node DNS setup. Windows
+// HostProcess containers use the node resolver and ignore the pod dnsConfig,
+// so Windows nodes need an NRPT rule sending .cluster.local to the cluster DNS
+// service, as production Windows node provisioning installs it.
+func TestWindowsNodeClusterDNSRule(t *testing.T) {
+	dns, err := (&native.Network{ServiceCIDR: ServiceCIDR}).DNSAddress(native.PrimaryFamilyIPv4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := windowsClusterDNSScript(dns)
+	for _, want := range []string{
+		`$rule = Get-DnsClientNrptRule | Where-Object { $_.Namespace -eq '.cluster.local' } | Select-Object -First 1`,
+		`Add-DnsClientNrptRule -Namespace '.cluster.local' -NameServers '` + dns + `' | Out-Null`,
+		`} elseif ($rule.NameServers -notcontains '` + dns + `') {`,
+		`Set-DnsClientNrptRule -Name $rule.Name -NameServers '` + dns + `' | Out-Null`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("Windows cluster DNS script missing %q:\n%s", want, script)
+		}
+	}
+	if post := windowsPostRebootScript("2026-01-01T00:00:00Z", WindowsNodeIP); !strings.Contains(post, script) {
+		t.Errorf("Windows node post-reboot script does not install the cluster DNS rule:\n%s", post)
+	}
+}
+
 func TestWindowsCSIKubeletRootFromEnv(t *testing.T) {
 	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
 	raw, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml"))
@@ -513,5 +543,60 @@ func TestRenderWindowsV1ManifestUsesMediaImages(t *testing.T) {
 		if !strings.Contains(rendered, img) {
 			t.Errorf("rendered add-on does not use %s", img)
 		}
+	}
+}
+
+// TestRustFSBackupstoreEndpointResolvesOnWindowsNodes keeps the S3 backup
+// target reachable from Windows replicas. Their instance managers run as
+// HostProcess containers on the node resolver, which only forwards
+// .cluster.local names to the cluster DNS, so the endpoint must be a fully
+// qualified Service name that the backupstore certificate covers.
+func TestRustFSBackupstoreEndpointResolvesOnWindowsNodes(t *testing.T) {
+	raw, err := os.ReadFile("../manager/integration/deploy/backupstores/rustfs-backupstore.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	secrets := 0
+	for {
+		var doc struct {
+			Kind       string            `yaml:"kind"`
+			Data       map[string]string `yaml:"data"`
+			StringData map[string]string `yaml:"stringData"`
+		}
+		if err := dec.Decode(&doc); err == io.EOF {
+			break
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if doc.Kind != "Secret" {
+			continue
+		}
+		secrets++
+		endpoint, err := base64.StdEncoding.DecodeString(doc.Data["AWS_ENDPOINTS"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, err := url.Parse(string(endpoint))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(u.Hostname(), ".svc.cluster.local") {
+			t.Errorf("AWS_ENDPOINTS host %q is not a fully qualified .svc.cluster.local Service name", u.Hostname())
+		}
+		block, _ := pem.Decode([]byte(doc.StringData["AWS_CERT"]))
+		if block == nil {
+			t.Fatal("AWS_CERT is not PEM")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cert.VerifyHostname(u.Hostname()); err != nil {
+			t.Errorf("AWS_CERT does not cover %q: %v", u.Hostname(), err)
+		}
+	}
+	if secrets != 2 {
+		t.Fatalf("expected the default and longhorn-system rustfs secrets, got %d", secrets)
 	}
 }

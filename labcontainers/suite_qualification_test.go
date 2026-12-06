@@ -838,24 +838,7 @@ New-Item -ItemType Directory -Force 'R:\longhorn' | Out-Null
 				winErrs <- fmt.Errorf("%s EnsureFeatures(Containers): %w", wn, err)
 				return
 			}
-			postRebootScript := fmt.Sprintf(`
-Set-TimeZone -Id UTC
-Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null
-$n=@(Get-NetAdapter -Physical)
-if ($n.Count -ne 1) { throw "expected 1 physical NIC, got $($n.Count)" }
-Set-NetIPInterface -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -Dhcp Disabled
-New-NetIPAddress -InterfaceIndex $n[0].ifIndex -IPAddress %s -PrefixLength 24 -ErrorAction SilentlyContinue | Out-Null
-if (!(Get-NetRoute -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue)) {
-  New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $n[0].ifIndex -NextHop %s | Out-Null
-}
-$media=(Get-Volume -FileSystemLabel LCQUAL).DriveLetter+':\'
-Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force C:\var\lib\k0s\images | Out-Null
-Copy-Item ($media+'k0s.exe') C:\LabQualification\k0s.exe -Force
-foreach ($name in @('windows-cni.tar','windows-node.tar','windows-pause.tar','windows-proxy.tar')) {
-  Copy-Item ($media+$name) C:\var\lib\k0s\images\ -Force
-}
-`, time.Now().UTC().Format(time.RFC3339), winIP, ServiceCIDR, ServiceCIDR, LinuxNodeIP)
+			postRebootScript := windowsPostRebootScript(time.Now().UTC().Format(time.RFC3339), winIP)
 			r = h.execRaw(wn, 3*time.Minute, h.psArgs(postRebootScript)...)
 			if r.GetExitCode() != 0 {
 				winErrs <- fmt.Errorf("%s post-reboot NIC/copy failed (%d): %s\n%s", wn, r.GetExitCode(), r.GetStdout(), r.GetStderr())
@@ -1524,4 +1507,45 @@ spec:
       path: /tmp/test-report
       type: DirectoryOrCreate
 `, name, node, tolerations, runnerImage, LinuxNodeIP, windowsEngineImage, windowsEngineImage)
+}
+
+// windowsPostRebootScript configures a Windows node's data network and stages
+// the k0s binaries and images after the Containers feature reboot.
+func windowsPostRebootScript(now, winIP string) string {
+	dns, err := (&native.Network{ServiceCIDR: ServiceCIDR}).DNSAddress(native.PrimaryFamilyIPv4)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf(`
+Set-TimeZone -Id UTC
+Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null
+$n=@(Get-NetAdapter -Physical)
+if ($n.Count -ne 1) { throw "expected 1 physical NIC, got $($n.Count)" }
+Set-NetIPInterface -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -Dhcp Disabled
+New-NetIPAddress -InterfaceIndex $n[0].ifIndex -IPAddress %s -PrefixLength 24 -ErrorAction SilentlyContinue | Out-Null
+if (!(Get-NetRoute -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue)) {
+  New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $n[0].ifIndex -NextHop %s | Out-Null
+}
+$media=(Get-Volume -FileSystemLabel LCQUAL).DriveLetter+':\'
+Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force C:\var\lib\k0s\images | Out-Null
+Copy-Item ($media+'k0s.exe') C:\LabQualification\k0s.exe -Force
+foreach ($name in @('windows-cni.tar','windows-node.tar','windows-pause.tar','windows-proxy.tar')) {
+  Copy-Item ($media+$name) C:\var\lib\k0s\images\ -Force
+}
+`, now, winIP, ServiceCIDR, ServiceCIDR, LinuxNodeIP) + windowsClusterDNSScript(dns)
+}
+
+// windowsClusterDNSScript installs the NRPT rule that forwards .cluster.local
+// to the cluster DNS service. Windows HostProcess containers use the node
+// resolver and ignore the pod dnsConfig, so this is what lets them resolve
+// cluster Service names.
+func windowsClusterDNSScript(nameServer string) string {
+	return fmt.Sprintf(`$rule = Get-DnsClientNrptRule | Where-Object { $_.Namespace -eq '.cluster.local' } | Select-Object -First 1
+if ($null -eq $rule) {
+  Add-DnsClientNrptRule -Namespace '.cluster.local' -NameServers '%[1]s' | Out-Null
+} elseif ($rule.NameServers -notcontains '%[1]s') {
+  Set-DnsClientNrptRule -Name $rule.Name -NameServers '%[1]s' | Out-Null
+}
+`, nameServer)
 }
