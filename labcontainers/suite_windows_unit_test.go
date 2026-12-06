@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -99,21 +100,30 @@ var windowsNativeUnitVolumes = []struct {
 }
 
 // windowsNativeUnitRedBaselines are pre-fix builds placed under extra\ on the
-// media. Each must fail, and fail in the named tests, on both filesystems.
+// media. Each must fail, and fail in the named tests, on every volume it names
+// (all of them when it names none).
 var windowsNativeUnitRedBaselines = []struct {
 	Src      string
 	Binary   string
 	Args     []string
 	MustFail []string
+	Volumes  []string
 }{
-	{`extra\sparse_windows_base.test.exe`, "sparse_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileAllowsNameChangesWhileOpen"}},
-	{`extra\replica_windows_base.test.exe`, "replica_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRemoveAllThenLinkOverOpenImage"}},
+	{`extra\sparse_windows_base.test.exe`, "sparse_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileAllowsNameChangesWhileOpen"}, nil},
+	{`extra\replica_windows_base.test.exe`, "replica_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRemoveAllThenLinkOverOpenImage"}, nil},
 	// Before the allocation map: buffered layer handles, the replaced
 	// replica's files held open after Reload, and restore zero blocks
 	// deallocated.
-	{`extra\sparse_windows_map_base.test.exe`, "sparse_windows_map_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileBypassesTheCache"}},
-	{`extra\replica_windows_map_base.test.exe`, "replica_windows_map_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestReloadReleasesReplacedReplica"}},
-	{`extra\backupstore_windows_base.test.exe`, "backupstore_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestFillZerosAllocatesTheBlock"}},
+	{`extra\sparse_windows_map_base.test.exe`, "sparse_windows_map_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileBypassesTheCache"}, nil},
+	{`extra\replica_windows_map_base.test.exe`, "replica_windows_map_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestReloadReleasesReplacedReplica"}, nil},
+	{`extra\backupstore_windows_base.test.exe`, "backupstore_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestFillZerosAllocatesTheBlock"}, nil},
+	// Before layer files got their allocation map when created: O_TRUNC
+	// kept the old map, and NTFS, which keeps a small file's data in its
+	// file record, made a small unwritten layer look written without a map.
+	// The replica suite runs without -check.v, so it names only failures.
+	{`extra\sparse_windows_created_base.test.exe`, "sparse_windows_created_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestOpenTruncateEmptiesTheLayer", "--- FAIL: TestRecreatedRestoreTargetIsAdopted"}, nil},
+	{`extra\sparse_windows_created_base.test.exe`, "sparse_windows_created_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestNewLayerIsEmptyAtAnySize"}, []string{"NTFS"}},
+	{`extra\replica_windows_created_base.test.exe`, "replica_windows_created_base.test.exe", []string{"-test.v"}, []string{"replica_test.go:112: TestSuite.TestSnapshot", "replica_test.go:1203: TestSuite.TestForceRemoveDiffDisk"}, []string{"NTFS"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an
@@ -200,7 +210,7 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 		t.Logf("engine, instance-manager and native unit test binaries built with %s:\n%s", version, r.GetStdout())
 	})
 
-	prepareWindowsNativeUnitVolumes(t, h)
+	prepareWindowsNativeUnitVolumes(t, h, MultiNodeWindowsNames[0])
 	for _, u := range windowsNativeUnitTests {
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(u.Name+"/"+v.Name, func(t *testing.T) {
@@ -223,9 +233,12 @@ func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
 		t.Skip("set LABCONTAINERS_RUN_WINDOWS_UNIT_RED=1 to run the pre-fix native Windows unit tests")
 	}
 	_, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
-	prepareWindowsNativeUnitVolumes(t, h)
+	prepareWindowsNativeUnitVolumes(t, h, MultiNodeWindowsNames[0])
 	for _, r := range windowsNativeUnitRedBaselines {
 		for _, v := range windowsNativeUnitVolumes {
+			if r.Volumes != nil && !slices.Contains(r.Volumes, v.Name) {
+				continue
+			}
 			t.Run(r.Binary+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
 				res := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(r.Src, r.Binary, r.Args, v.Dir))...)
@@ -247,9 +260,10 @@ func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
 	}
 }
 
-// TestNativeUnitOnKeptNode copies a locally built Windows test binary onto
-// windows-1 and runs it like the native unit stage on NTFS and ReFS:
-// LABCONTAINERS_UNIT_BINARY (local path), LABCONTAINERS_UNIT_ARGS.
+// TestNativeUnitOnKeptNode copies a locally built Windows test binary onto a
+// Windows node and runs it like the native unit stage on NTFS and ReFS:
+// LABCONTAINERS_UNIT_BINARY (local path), LABCONTAINERS_UNIT_ARGS and
+// LABCONTAINERS_UNIT_NODE (default windows-1).
 func TestNativeUnitOnKeptNode(t *testing.T) {
 	local := os.Getenv("LABCONTAINERS_UNIT_BINARY")
 	if local == "" {
@@ -260,15 +274,19 @@ func TestNativeUnitOnKeptNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	binary := filepath.Base(local)
+	node := os.Getenv("LABCONTAINERS_UNIT_NODE")
+	if node == "" {
+		node = MultiNodeWindowsNames[0]
+	}
 	ctx, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
-	if err := h.lab.Node(MultiNodeWindowsNames[0]).Put(ctx, `C:\LabQualification\`+binary, 0755, data); err != nil {
+	if err := h.lab.Node(node).Put(ctx, `C:\LabQualification\`+binary, 0755, data); err != nil {
 		t.Fatal(err)
 	}
-	prepareWindowsNativeUnitVolumes(t, h)
+	prepareWindowsNativeUnitVolumes(t, h, node)
 	for _, v := range windowsNativeUnitVolumes {
 		t.Run(v.Name, func(t *testing.T) {
 			h := h.forT(t)
-			r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript("", binary, strings.Fields(os.Getenv("LABCONTAINERS_UNIT_ARGS")), v.Dir))...)
+			r := h.execRaw(node, 15*time.Minute, h.psArgs(windowsNativeUnitScript("", binary, strings.Fields(os.Getenv("LABCONTAINERS_UNIT_ARGS")), v.Dir))...)
 			t.Logf("%s on %s exited %d:\n%s\n%s", binary, v.Dir, r.GetExitCode(), r.GetStdout(), r.GetStderr())
 			if r.GetExitCode() != 0 {
 				t.Fatalf("%s on %s failed with exit %d", binary, v.Dir, r.GetExitCode())
@@ -326,13 +344,13 @@ if ($volume.FileSystem -ne 'ReFS' -or $volume.AllocationUnitSize -ne %[2]d) {
 `, name, cluster, strings.ToUpper(name))
 }
 
-func prepareWindowsNativeUnitVolumes(t *testing.T, h *labExecHelper) {
+func prepareWindowsNativeUnitVolumes(t *testing.T, h *labExecHelper, node string) {
 	t.Helper()
 	for _, v := range windowsNativeUnitVolumes {
 		if v.Cluster == 0 {
 			continue
 		}
-		r := h.execRaw(MultiNodeWindowsNames[0], 5*time.Minute, h.psArgs(windowsReFSVolumeScript(v.Cluster))...)
+		r := h.execRaw(node, 5*time.Minute, h.psArgs(windowsReFSVolumeScript(v.Cluster))...)
 		if r.GetExitCode() != 0 {
 			t.Fatalf("preparing the %s native unit volume failed with exit %d: %s\n%s", v.Name, r.GetExitCode(), r.GetStdout(), r.GetStderr())
 		}
