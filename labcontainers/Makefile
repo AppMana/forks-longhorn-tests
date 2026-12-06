@@ -2,6 +2,7 @@ SHELL := /bin/bash
 
 GO ?= go
 PYTHON ?= python3
+E2E_PYTHON ?= uv run --no-project --with-requirements $(CURDIR)/../e2e/requirements.txt python
 
 LABCONTAINERS_LABD ?= labd
 LABCONTAINERS_VM_IMAGE ?= labcontainers/vm-ubuntu:jammy
@@ -17,6 +18,7 @@ export GOWORK := off
 
 test-contracts:
 	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems)$$' .
+	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest keywords.test_node_scheduling_topology keywords.test_topology_keywords workload.test_workload_checksum
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"

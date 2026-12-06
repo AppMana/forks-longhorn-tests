@@ -4,7 +4,11 @@ from pathlib import Path
 import yaml
 from kubernetes import client
 
-from topology import load_node_inventory, select_nodes_for_requirements
+from topology import (
+    load_node_inventory,
+    replica_ineligible_nodes,
+    select_nodes_for_requirements,
+)
 
 
 class topology_keywords:
@@ -12,6 +16,17 @@ class topology_keywords:
         self.core_api = client.CoreV1Api()
 
     def select_topology_nodes(self, worker_nodes):
+        profile = self._profile()
+        node_attributes = self._node_attributes(worker_nodes)
+        requirements = profile.get("nodes") or [
+            {"os": operating_system} for operating_system in profile["node_os"]
+        ]
+        return select_nodes_for_requirements(requirements, node_attributes)
+
+    def topology_replica_ineligible_nodes(self, worker_nodes):
+        return replica_ineligible_nodes(self._profile(), self._node_attributes(worker_nodes))
+
+    def _profile(self):
         topology = os.environ.get("LONGHORN_TEST_TOPOLOGY", "linux")
         default_file = Path(__file__).resolve().parents[2] / "topologies.yaml"
         topology_file = Path(os.environ.get("LONGHORN_TOPOLOGY_FILE", default_file))
@@ -22,7 +37,9 @@ class topology_keywords:
             raise AssertionError(
                 f"unknown LONGHORN_TEST_TOPOLOGY {topology!r} in {topology_file}"
             ) from error
+        return profile
 
+    def _node_attributes(self, worker_nodes):
         node_attributes = {}
         for node_name in worker_nodes:
             node = self.core_api.read_node(node_name)
@@ -51,11 +68,7 @@ class topology_keywords:
                         raise AssertionError(
                             f"node {node_name} {key} is {attributes[key]!r}, expected {expected!r} from inventory"
                         )
-
-        requirements = profile.get("nodes") or [
-            {"os": operating_system} for operating_system in profile["node_os"]
-        ]
-        return select_nodes_for_requirements(requirements, node_attributes)
+        return node_attributes
 
     def find_topology_node(self, operating_system, filesystem=""):
         matches = []

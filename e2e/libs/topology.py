@@ -40,3 +40,20 @@ def select_nodes_for_operating_systems(required_operating_systems, node_operatin
             for node, operating_system in node_operating_systems.items()
         },
     )
+
+
+def replica_ineligible_nodes(profile, node_attributes):
+    """Workers whose OS is not among the profile's replica_os.
+
+    Longhorn may place replicas on any schedulable worker, so a profile's
+    replica_os only holds if the other workers stay unschedulable for the
+    whole run, including after each test's cleanup.
+    """
+    replica_operating_systems = {
+        str(operating_system).lower() for operating_system in profile["replica_os"]
+    }
+    return sorted(
+        node
+        for node, attributes in node_attributes.items()
+        if str(attributes.get("os", "")).lower() not in replica_operating_systems
+    )

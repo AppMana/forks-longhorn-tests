@@ -1,3 +1,4 @@
+from keywords.topology_keywords import topology_keywords
 from node import Node
 
 from utility.utility import logging
@@ -120,10 +121,22 @@ class node_keywords:
                 self.node.set_disk_eviction_requested(node_name, disk_name, evictionRequested=False)
                 self.node.set_disk_scheduling(node_name, disk_name, allowScheduling=True)
 
-    def reset_node_scheduling(self):
+    def topology_replica_ineligible_nodes(self):
         nodes = self.node.list_node_names_by_role("worker")
-        for node_name in nodes:
-            self.enable_node_scheduling(node_name)
+        return topology_keywords().topology_replica_ineligible_nodes(nodes)
+
+    def disable_topology_ineligible_node_scheduling(self):
+        for node_name in self.topology_replica_ineligible_nodes():
+            logging(f"Disabling scheduling on node {node_name}: its OS is outside the topology's replica_os")
+            self.disable_node_scheduling(node_name)
+
+    def reset_node_scheduling(self):
+        ineligible = set(self.topology_replica_ineligible_nodes())
+        for node_name in self.node.list_node_names_by_role("worker"):
+            if node_name in ineligible:
+                self.disable_node_scheduling(node_name)
+            else:
+                self.enable_node_scheduling(node_name)
 
     def reset_node_tags(self):
         nodes = self.node.list_node_names_by_role("worker")

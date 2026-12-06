@@ -131,6 +131,7 @@ Enable v2 data engine and add block disks
 Init worker node variables
     ${worker_nodes}=    get_worker_nodes
     ${worker_nodes}=    select_topology_nodes    ${worker_nodes}
+    disable_topology_ineligible_node_scheduling
     Run Keyword And Ignore Error    Set Test Variable    ${NODE_0}    ${worker_nodes[0]}
     Run Keyword And Ignore Error    Set Test Variable    ${NODE_1}    ${worker_nodes[1]}
     Run Keyword And Ignore Error    Set Test Variable    ${NODE_2}    ${worker_nodes[2]}

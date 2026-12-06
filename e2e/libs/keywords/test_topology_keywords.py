@@ -3,11 +3,17 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 from topology import (
     load_node_inventory,
+    replica_ineligible_nodes,
     select_nodes_for_operating_systems,
     select_nodes_for_requirements,
 )
+
+
+TOPOLOGIES = Path(__file__).resolve().parents[2] / "topologies.yaml"
 
 
 class TopologySelectionTest(unittest.TestCase):
@@ -38,6 +44,23 @@ class TopologySelectionTest(unittest.TestCase):
             },
         )
         self.assertEqual(["windows-refs"], selected)
+
+    def test_linux_profile_keeps_replicas_off_windows_workers(self):
+        profile = yaml.safe_load(TOPOLOGIES.read_text(encoding="utf-8"))["profiles"]["linux"]
+        nodes = {
+            "linux-2": {"os": "linux"},
+            "linux-3": {"os": "linux"},
+            "linux-4": {"os": "linux"},
+            "windows-1": {"os": "windows"},
+            "windows-2": {"os": "windows"},
+        }
+        self.assertEqual(["windows-1", "windows-2"], replica_ineligible_nodes(profile, nodes))
+
+    def test_mixed_profiles_allow_replicas_on_every_worker(self):
+        profiles = yaml.safe_load(TOPOLOGIES.read_text(encoding="utf-8"))["profiles"]
+        nodes = {"linux-2": {"os": "linux"}, "windows-1": {"os": "windows"}}
+        for name in ("full", "linux-mixed-replicas", "windows-mixed-replicas"):
+            self.assertEqual([], replica_ineligible_nodes(profiles[name], nodes), name)
 
     def test_load_node_inventory_rejects_unknown_schema(self):
         with tempfile.TemporaryDirectory() as directory:
