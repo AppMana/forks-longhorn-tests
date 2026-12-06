@@ -1408,19 +1408,28 @@ func TestCleanupMultiNodeMixedCluster(t *testing.T) {
 
 // TestExecOnKeptNode runs one command on a node of the kept session, for
 // inspecting a lab after a failed stage: make exec NODE=windows-1 CMD='...'.
-// Windows commands run under PowerShell.
+// Windows commands run under PowerShell. LABCONTAINERS_EXEC_TIMEOUT (a Go
+// duration, default 5m) bounds the command.
 func TestExecOnKeptNode(t *testing.T) {
 	node := os.Getenv("LABCONTAINERS_EXEC_NODE")
 	if node == "" {
 		t.Skip("set LABCONTAINERS_EXEC_NODE and LABCONTAINERS_EXEC_CMD")
 	}
-	_, _, h, _ := attachSavedMultiNodeSession(t, 10*time.Minute)
 	cmd := os.Getenv("LABCONTAINERS_EXEC_CMD")
 	argv := []string{"sh", "-c", cmd}
 	if strings.HasPrefix(node, "windows") {
 		argv = []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd}
 	}
-	r := h.execRaw(node, 5*time.Minute, argv...)
+	timeout := 5 * time.Minute
+	if v := os.Getenv("LABCONTAINERS_EXEC_TIMEOUT"); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			t.Fatalf("LABCONTAINERS_EXEC_TIMEOUT: %v", err)
+		}
+		timeout = d
+	}
+	_, _, h, _ := attachSavedMultiNodeSession(t, timeout+5*time.Minute)
+	r := h.execRaw(node, timeout, argv...)
 	fmt.Printf("%s", r.GetStdout())
 	fmt.Fprintf(os.Stderr, "%s", r.GetStderr())
 	if r.GetExitCode() != 0 {
