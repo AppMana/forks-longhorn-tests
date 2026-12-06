@@ -622,8 +622,15 @@ func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
 		}
 		for _, v := range windowsNativeUnitVolumes {
 			script := windowsNativeUnitScript(u.Binary, u.Args, v.Dir)
-			if !strings.Contains(script, "$env:TMP = '"+v.Dir+"'") || !strings.Contains(script, `& C:\LabQualification\`+u.Binary+" "+u.Args) {
+			if !strings.Contains(script, "$env:TMP = '"+v.Dir+"'") || !strings.Contains(script, `& C:\LabQualification\`+u.Binary+" ") {
 				t.Errorf("%s on %s does not run with its temporary files there:\n%s", u.Binary, v.Name, script)
+			}
+			// Windows PowerShell splits a bare -test.v into -test and .v when
+			// it calls a native program, so every argument is quoted.
+			for _, a := range u.Args {
+				if !strings.Contains(script, " '"+a+"'") {
+					t.Errorf("%s on %s does not pass %s quoted:\n%s", u.Binary, v.Name, a, script)
+				}
 			}
 		}
 	}

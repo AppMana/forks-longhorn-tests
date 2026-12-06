@@ -75,10 +75,10 @@ var goReleaseVersion = regexp.MustCompile(`^go1\.(\d+)(?:\.\d+|rc\d+)?$`)
 var windowsNativeUnitTests = []struct {
 	Name   string
 	Binary string
-	Args   string
+	Args   []string
 }{
-	{"SparseTools", "sparse_windows.test.exe", "-test.v"},
-	{"EngineReplica", "replica_windows.test.exe", "-test.v -check.v"},
+	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
+	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
 }
 
 // windowsNativeUnitVolumes are the filesystems Windows replicas use: NTFS on
@@ -93,7 +93,7 @@ var windowsNativeUnitVolumes = []struct {
 
 // windowsNativeUnitScript copies a test binary from the media ISO and runs it
 // with its temporary files on dir.
-func windowsNativeUnitScript(binary, args, dir string) string {
+func windowsNativeUnitScript(binary string, args []string, dir string) string {
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
 $lh = (Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\'
@@ -109,7 +109,7 @@ $rc = $LASTEXITCODE
 Pop-Location
 Remove-Item -Recurse -Force '%[3]s' -ErrorAction SilentlyContinue
 exit $rc
-`, binary, args, dir)
+`, binary, powerShellQuotedArgs(args), dir)
 }
 
 func TestMixedClusterWindowsNativeUnitTests(t *testing.T) {
@@ -144,4 +144,14 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 			})
 		}
 	}
+}
+
+// powerShellQuotedArgs single-quotes each argument for a native call.
+// Windows PowerShell splits a bare -test.v into -test and .v.
+func powerShellQuotedArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = "'" + strings.ReplaceAll(a, "'", "''") + "'"
+	}
+	return strings.Join(quoted, " ")
 }
