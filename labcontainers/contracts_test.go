@@ -474,3 +474,29 @@ func TestStrictLocalDrainScript(t *testing.T) {
 		t.Fatal("skip case must set the setting and check the replica count while cordoned")
 	}
 }
+
+// TestRenderWindowsV1ManifestUsesMediaImages keeps the air-gapped lab off
+// GHCR whatever release-set tag the add-on manifest carries: every AppMana
+// image in it is swapped for the image the media ships.
+func TestRenderWindowsV1ManifestUsesMediaImages(t *testing.T) {
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	raw, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := multiNodeMediaMetadata{
+		ManagerImage:         "media/manager:lab",
+		EngineImageA:         "media/engine:lab",
+		InstanceManagerImage: "media/im:lab",
+		CSIProxyGreenImage:   "media/csi-proxy:lab",
+	}
+	rendered := string(renderWindowsV1Manifest(raw, media, DataSubnet))
+	if i := strings.Index(rendered, "ghcr.io/appmana/"); i >= 0 {
+		t.Fatalf("rendered add-on still pulls from GHCR: %q", rendered[i:min(len(rendered), i+80)])
+	}
+	for _, img := range []string{media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.CSIProxyGreenImage} {
+		if !strings.Contains(rendered, img) {
+			t.Errorf("rendered add-on does not use %s", img)
+		}
+	}
+}

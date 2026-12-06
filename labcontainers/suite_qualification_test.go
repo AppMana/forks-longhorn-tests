@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1144,17 +1145,13 @@ k0s kubectl label node windows-2 longhorn.io/test-filesystem=refs longhorn.io/te
 
 func renderWindowsV1Manifest(raw []byte, media multiNodeMediaMetadata, firewallCIDRs string) []byte {
 	s := string(raw)
-	for _, oldMgr := range []string{"ghcr.io/appmana/longhorn-manager:windows-v1-1.13.0.1", "ghcr.io/appmana/longhorn-manager:windows-v1"} {
-		s = strings.ReplaceAll(s, oldMgr, media.ManagerImage)
-	}
-	for _, oldEng := range []string{"ghcr.io/appmana/longhorn-engine:windows-v1-1.13.0.1", "ghcr.io/appmana/longhorn-engine:windows-v1"} {
-		s = strings.ReplaceAll(s, oldEng, media.EngineImageA)
-	}
-	for _, oldIM := range []string{"ghcr.io/appmana/longhorn-instance-manager:windows-v1-1.13.0.1", "ghcr.io/appmana/longhorn-instance-manager:windows-v1"} {
-		s = strings.ReplaceAll(s, oldIM, media.InstanceManagerImage)
-	}
-	for _, oldProxy := range []string{"ghcr.io/appmana/csi-proxy:windows-v1-1.13.0.1", "ghcr.io/appmana/csi-proxy:v1.2.2-longhorn.2"} {
-		s = strings.ReplaceAll(s, oldProxy, media.CSIProxyGreenImage)
+	for repo, image := range map[string]string{
+		"longhorn-manager":          media.ManagerImage,
+		"longhorn-engine":           media.EngineImageA,
+		"longhorn-instance-manager": media.InstanceManagerImage,
+		"csi-proxy":                 media.CSIProxyGreenImage,
+	} {
+		s = regexp.MustCompile(`ghcr\.io/appmana/`+regexp.QuoteMeta(repo)+`:[A-Za-z0-9_][A-Za-z0-9_.-]*(@sha256:[0-9a-f]{64})?`).ReplaceAllLiteralString(s, image)
 	}
 	s = strings.ReplaceAll(s, "value: LocalSubnet", fmt.Sprintf("value: %q", firewallCIDRs))
 	s = strings.ReplaceAll(s, `value: "10.244.0.0/16,10.96.0.0/12"`, fmt.Sprintf("value: %q", firewallCIDRs))
