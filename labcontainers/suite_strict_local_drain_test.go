@@ -12,9 +12,10 @@ import (
 var strictLocalDrainNode = LinuxWorkerNames[1]
 
 // strictLocalDrainScript attaches a single-replica strict-local volume on
-// node, drains the node with node-drain-policy
-// block-for-eviction-if-contains-last-replica, uncordons it and deletes the
-// claim. After the uncordon the volume must be back to exactly one replica,
+// node, cordons the node with node-drain-policy
+// block-for-eviction-if-contains-last-replica and keeps the pod attached for a
+// minute, as a drain that waits on other workloads does, then drains the pod,
+// uncordons the node and deletes the claim. After the uncordon the volume must be back to exactly one replica,
 // detach and be reclaimed. skipSetting, when non-empty, is written to
 // skip-strict-local-volume-eviction-on-node-drain first; with it set, no second
 // replica may appear even while the node is cordoned.
@@ -92,12 +93,18 @@ k0s kubectl -n default wait --for=condition=Ready pod/$n --timeout=300s
 vol=$(k0s kubectl -n default get pvc $n -o jsonpath='{.spec.volumeName}')
 [ "$(replica_count)" -eq 1 ] || fail "volume $vol starts with $(replica_count) replicas"
 
+k0s kubectl cordon "$node"
+max=1
+for i in $(seq 1 12); do
+  c=$(replica_count); [ "$c" -gt "$max" ] && max=$c
+  sleep 5
+done
+echo "strict-local volume $vol had up to $max replica CRs while $node was cordoned with its pod attached"
+if [ -n "%[4]s" ]; then
+  [ "$max" -eq 1 ] || fail "strict-local volume $vol had $max replica CRs while $node was cordoned"
+fi
 k0s kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=app=$n --timeout=300s \
   || fail "drain of $node did not evict pod $n"
-sleep 60
-if [ -n "%[4]s" ]; then
-  [ "$(replica_count)" -eq 1 ] || fail "strict-local volume $vol has $(replica_count) replica CRs while $node is cordoned"
-fi
 k0s kubectl uncordon "$node"
 for i in $(seq 1 36); do
   [ "$(replica_count)" -eq 1 ] && break

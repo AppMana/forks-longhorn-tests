@@ -454,6 +454,7 @@ func TestStrictLocalDrainScript(t *testing.T) {
 		`"value":"block-for-eviction-if-contains-last-replica"`,
 		"dataLocality: strict-local",
 		"k0s kubectl drain \"$node\" --ignore-daemonsets --delete-emptydir-data --force",
+		"k0s kubectl cordon \"$node\"",
 		"k0s kubectl uncordon \"$node\"",
 		"3 minutes after uncordon",
 		"was not reclaimed after the drain",
@@ -461,6 +462,9 @@ func TestStrictLocalDrainScript(t *testing.T) {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("strict-local drain script missing %q", want)
 		}
+	}
+	if strings.Index(plain, "k0s kubectl cordon") > strings.Index(plain, "k0s kubectl drain") {
+		t.Fatal("the node must stay cordoned with the pod attached before the drain evicts it")
 	}
 	if strings.Contains(plain, "skip-strict-local-volume-eviction-on-node-drain") {
 		t.Fatal("default-settings case must not set the skip setting")
