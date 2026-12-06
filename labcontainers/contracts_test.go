@@ -782,7 +782,6 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 		"modprobe nvme_tcp",
 		"/etc/modules-load.d/longhorn-v2.conf",
 		`test "$(uname -r)" = "` + LinuxVMKernelRelease + `"`,
-		"dpkg -i /mnt/longhorn/kernel-debs/wireless-regdb_*.deb /mnt/longhorn/kernel-debs/linux-modules-extra-" + LinuxVMKernelRelease + "_*.deb",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("V2 host script lacks %q:\n%s", want, script)
@@ -802,11 +801,27 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(media), `"linux-modules-extra-`+LinuxVMKernelRelease+`"`) {
-		t.Error("package_media.py must stage linux-modules-extra for the VM kernel")
+	// Production runs Ubuntu 24.04 with the 7.0 HWE kernel; the lab VM image
+	// pins the same kernel (labcontainers images/ubuntu-single-nic/kernel.env),
+	// whose linux-modules carries vfio-pci, uio_pci_generic and nvme-tcp.
+	if LinuxVMKernelRelease != "7.0.0-44-generic" {
+		t.Errorf("LinuxVMKernelRelease is %s; the lab must boot production's 7.0.0-44-generic", LinuxVMKernelRelease)
 	}
-	if !strings.Contains(string(media), `apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} wireless-regdb`) {
-		t.Error("package_media.py must stage wireless-regdb, which linux-modules-extra depends on")
+	mk, err := os.ReadFile("Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mk), "LABCONTAINERS_VM_IMAGE ?= labcontainers/vm-ubuntu:noble\n") {
+		t.Error("the Linux VM image must be labcontainers/vm-ubuntu:noble")
+	}
+	if strings.Contains(script, "kernel-debs") || strings.Contains(string(media), "linux-modules-extra") {
+		t.Error("the 7.0 kernel's linux-modules ships the V2 modules; nothing may stage linux-modules-extra")
+	}
+	if !strings.Contains(string(media), `"ubuntu:24.04"`) || !strings.Contains(string(media), "--snapshot {UBUNTU_ARCHIVE_SNAPSHOT}") || !strings.Contains(string(media), `UBUNTU_ARCHIVE_SNAPSHOT = "20261204T000000Z"`) {
+		t.Error("host .debs must come from Ubuntu 24.04 at the VM image's archive snapshot")
+	}
+	if !strings.HasSuffix(MultiNodeTopologyRevision, "-noble-k7.0.0-44-ntfs-datapath") {
+		t.Errorf("the Linux VM image changed; MultiNodeTopologyRevision %q must change so 5.15 checkpoints are not restored", MultiNodeTopologyRevision)
 	}
 }
 

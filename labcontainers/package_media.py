@@ -70,10 +70,10 @@ LINUX_V1122_IMAGES = [
 
 PARROT_QCOW2_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.qcow2"
 PARROT_RAW_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.raw"
-# Kernel release of the labcontainers/vm-ubuntu:jammy image (topology.go
-# LinuxVMKernelRelease). uio_pci_generic and nvme_tcp, which Longhorn's V2
-# data engine needs, ship in this package rather than linux-modules.
-LINUX_VM_KERNEL_MODULES_EXTRA = "linux-modules-extra-5.15.0-181-generic"
+# Archive snapshot of the labcontainers/vm-ubuntu:noble image
+# (images/ubuntu-single-nic/kernel.env). Host .debs resolve against it so they
+# match the packages the VM image was built from.
+UBUNTU_ARCHIVE_SNAPSHOT = "20261204T000000Z"
 
 
 def run(cmd, cwd=None, env=None):
@@ -262,11 +262,10 @@ def main() -> None:
         bins = work / "bins"
         oci_dir = work / "oci"
         debs = stage / "debs"
-        kernel_debs = stage / "kernel-debs"
         bi_dir = stage / "backing-images"
         charts_dir = stage / "charts"
         snap_dir = stage / "csi-snapshotter"
-        for d in (stage, bins, oci_dir, debs, kernel_debs, bi_dir, charts_dir, snap_dir):
+        for d in (stage, bins, oci_dir, debs, bi_dir, charts_dir, snap_dir):
             d.mkdir(parents=True, exist_ok=True)
 
         mgr_sha = subprocess.check_output(["git", "-C", str(mgr_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
@@ -438,24 +437,16 @@ def main() -> None:
         win_archives.append(pull_win_oci_by_digest(oci_dir, "csi-proxy-v112", CSI_PROXY_V112, CSI_PROXY_V112_WIN2022_DIGEST))
         merge_oci_archives(win_archives, stage / "windows-longhorn.tar")
 
-        # 4. Stage offline Ubuntu 22.04 .debs (open-iscsi, nfs-common, cryptsetup, dmsetup, xfsprogs)
+        # 4. Stage offline Ubuntu 24.04 .debs (open-iscsi, nfs-common, cryptsetup, dmsetup, xfsprogs)
         run(
             [
                 "docker", "run", "--rm", "-v", f"{debs}:/debs",
-                "ubuntu:22.04", "sh", "-ec",
-                "apt-get update && apt-get install -y --download-only -o Dir::Cache::archives=/debs "
+                "ubuntu:24.04", "sh", "-ec",
+                "apt-get update -o APT::Update::Error-Mode=any && apt-get install -y --no-install-recommends ca-certificates "
+                f"&& apt-get update --snapshot {UBUNTU_ARCHIVE_SNAPSHOT} -o APT::Update::Error-Mode=any "
+                f"&& apt-get install -y --download-only --snapshot {UBUNTU_ARCHIVE_SNAPSHOT} -o Dir::Cache::archives=/debs "
                 "open-iscsi nfs-common cryptsetup cryptsetup-bin dmsetup xfsprogs "
                 "&& rm -f /debs/lock /debs/partial/* 2>/dev/null || true && rmdir /debs/partial 2>/dev/null || true && chmod -R a+rX /debs",
-            ]
-        )
-
-        # The VM already has the matching linux-image; download only this package
-        # and its other dependency, wireless-regdb.
-        run(
-            [
-                "docker", "run", "--rm", "-v", f"{kernel_debs}:/debs", "-w", "/debs",
-                "ubuntu:22.04", "sh", "-ec",
-                f"apt-get update && apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} wireless-regdb && chmod a+r /debs/*.deb",
             ]
         )
 

@@ -5,7 +5,7 @@ PYTHON ?= python3
 E2E_PYTHON ?= uv run --no-project --with-requirements $(CURDIR)/../e2e/requirements.txt python
 
 LABCONTAINERS_LABD ?= labd
-LABCONTAINERS_VM_IMAGE ?= labcontainers/vm-ubuntu:jammy
+LABCONTAINERS_VM_IMAGE ?= labcontainers/vm-ubuntu:noble
 LABCONTAINERS_WINDOWS_IMAGE ?= labcontainers/windows-server-2022:latest
 LABCONTAINERS_STATE_DIR ?= $(CURDIR)/.state/multinode
 LABCONTAINERS_MEDIA_DIR ?= $(CURDIR)/.state/media

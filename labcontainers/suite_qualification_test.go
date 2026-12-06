@@ -1567,12 +1567,10 @@ func windowsWorkerInstallArgs(node, nodeIP string) []string {
 // linuxV2DataEngineHostScript provides Longhorn's V2 data engine requirements
 // on a Linux worker before kubelet first starts, so the node registers with
 // hugepages-2Mi capacity: 2 GiB of 2 MiB hugepages and the vfio_pci,
-// uio_pci_generic and nvme_tcp modules. The Ubuntu cloud kernel ships
-// uio_pci_generic and nvme_tcp in linux-modules-extra, staged on the media
-// with its wireless-regdb dependency for exactly the VM's kernel release.
+// uio_pci_generic and nvme_tcp modules, which the VM kernel's linux-modules
+// ships.
 const linuxV2DataEngineHostScript = `
 test "$(uname -r)" = "` + LinuxVMKernelRelease + `"
-dpkg -i /mnt/longhorn/kernel-debs/wireless-regdb_*.deb /mnt/longhorn/kernel-debs/linux-modules-extra-` + LinuxVMKernelRelease + `_*.deb
 cat >/etc/modules-load.d/longhorn-v2.conf <<'MODULES'
 vfio_pci
 uio_pci_generic

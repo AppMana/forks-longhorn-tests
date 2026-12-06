@@ -24,7 +24,7 @@ const (
 	WindowsReFSDisk    = "lh-refs"
 	LinuxBlockDiskName = "lh-block"
 
-	LinuxVMKernelRelease = "5.15.0-181-generic"
+	LinuxVMKernelRelease = "7.0.0-44-generic"
 
 	// K0sWindowsKubeletRoot is the kubelet --root-dir k0s gives Windows workers.
 	K0sWindowsKubeletRoot = `C:\var\lib\k0s\kubelet`
@@ -45,7 +45,7 @@ var (
 	RobotRunnerPod   = "longhorn-test-runner"
 	// MultiNodeTopologyRevision labels checkpoints; change it whenever the
 	// node layout or base cluster shape changes.
-	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block-ntfs-datapath"
+	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block-noble-k7.0.0-44-ntfs-datapath"
 	PytestRunnerPod           = "longhorn-pytest-runner"
 	MultiNodeWindowsNames     = []string{"windows-1", "windows-2"}
 	MultiNodeIPs              = map[string]string{
