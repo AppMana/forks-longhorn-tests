@@ -449,12 +449,13 @@ def main() -> None:
             ]
         )
 
-        # The VM already has the matching linux-image; download only this package.
+        # The VM already has the matching linux-image; download only this package
+        # and its other dependency, wireless-regdb.
         run(
             [
                 "docker", "run", "--rm", "-v", f"{kernel_debs}:/debs", "-w", "/debs",
                 "ubuntu:22.04", "sh", "-ec",
-                f"apt-get update && apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} && chmod a+r /debs/*.deb",
+                f"apt-get update && apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} wireless-regdb && chmod a+r /debs/*.deb",
             ]
         )
 

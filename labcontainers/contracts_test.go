@@ -745,7 +745,7 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 		"modprobe nvme_tcp",
 		"/etc/modules-load.d/longhorn-v2.conf",
 		`test "$(uname -r)" = "` + LinuxVMKernelRelease + `"`,
-		"dpkg -i /mnt/longhorn/kernel-debs/linux-modules-extra-" + LinuxVMKernelRelease + "_",
+		"dpkg -i /mnt/longhorn/kernel-debs/wireless-regdb_*.deb /mnt/longhorn/kernel-debs/linux-modules-extra-" + LinuxVMKernelRelease + "_*.deb",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("V2 host script lacks %q:\n%s", want, script)
@@ -767,6 +767,9 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 	}
 	if !strings.Contains(string(media), `"linux-modules-extra-`+LinuxVMKernelRelease+`"`) {
 		t.Error("package_media.py must stage linux-modules-extra for the VM kernel")
+	}
+	if !strings.Contains(string(media), `apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} wireless-regdb`) {
+		t.Error("package_media.py must stage wireless-regdb, which linux-modules-extra depends on")
 	}
 }
 
