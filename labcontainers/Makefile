@@ -13,10 +13,10 @@ LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
 
 export GOWORK := off
 
-.PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-upgrade qualify-all clean-session
+.PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript)$$' .
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
@@ -52,6 +52,12 @@ test-windows-extended:
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 90m -run '^TestMixedClusterWindowsV1ExtendedLifecycleAndChaos$$' .
 
+test-strict-local-drain:
+	LABCONTAINERS_RUN_STRICT_LOCAL_DRAIN=1 \
+	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 40m -run '^TestMixedClusterStrictLocalDrainDetach$$' .
+
 test-upgrade:
 	LABCONTAINERS_RUN_UPGRADE_1122=1 \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
@@ -62,7 +68,7 @@ clean-session:
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 10m -run '^TestCleanupMultiNodeMixedCluster$$' .
 
-qualify-all: test-contracts provision test-robot test-pytest test-windows-extended test-upgrade
+qualify-all: test-contracts provision test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade
 
 exec:
 	@LABCONTAINERS_EXEC_NODE="$(NODE)" LABCONTAINERS_EXEC_CMD="$(CMD)" \

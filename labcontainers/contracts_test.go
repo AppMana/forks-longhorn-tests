@@ -441,3 +441,32 @@ func TestHelmExtractionUsesContainerdImageName(t *testing.T) {
 		t.Fatalf("helm extraction must use the fully qualified image name:\n%s", script)
 	}
 }
+
+// TestStrictLocalDrainScript pins the strict-local drain case to the
+// production drain policy, a Longhorn worker, and the post-uncordon checks.
+func TestStrictLocalDrainScript(t *testing.T) {
+	if slices.Contains([]string{"linux-1"}, strictLocalDrainNode) || !slices.Contains(LinuxWorkerNames, strictLocalDrainNode) {
+		t.Fatalf("strict-local drain must target a Linux Longhorn worker, got %s", strictLocalDrainNode)
+	}
+	plain := strictLocalDrainScript("s", strictLocalDrainNode, "")
+	skip := strictLocalDrainScript("s", strictLocalDrainNode, "true")
+	for _, want := range []string{
+		`"value":"block-for-eviction-if-contains-last-replica"`,
+		"dataLocality: strict-local",
+		"k0s kubectl drain \"$node\"",
+		"k0s kubectl uncordon \"$node\"",
+		"3 minutes after uncordon",
+		"was not reclaimed after the drain",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("strict-local drain script missing %q", want)
+		}
+	}
+	if strings.Contains(plain, "skip-strict-local-volume-eviction-on-node-drain") {
+		t.Fatal("default-settings case must not set the skip setting")
+	}
+	if !strings.Contains(skip, `skip-strict-local-volume-eviction-on-node-drain --type merge -p '{"value":"true"}'`) ||
+		!strings.Contains(skip, `if [ -n "true" ]`) {
+		t.Fatal("skip case must set the setting and check the replica count while cordoned")
+	}
+}
