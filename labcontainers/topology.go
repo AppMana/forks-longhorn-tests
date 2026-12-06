@@ -45,7 +45,7 @@ var (
 	RobotRunnerPod   = "longhorn-test-runner"
 	// MultiNodeTopologyRevision labels checkpoints; change it whenever the
 	// node layout or base cluster shape changes.
-	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block"
+	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block-refs4k-datapath"
 	PytestRunnerPod           = "longhorn-pytest-runner"
 	MultiNodeWindowsNames     = []string{"windows-1", "windows-2"}
 	MultiNodeIPs              = map[string]string{

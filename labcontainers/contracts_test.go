@@ -944,4 +944,7 @@ func TestWindowsReplicaDiskIsReFSWith4KiBClustersAtTheDataPath(t *testing.T) {
 	if strings.Contains(script, "PartitionStyle -eq 'RAW' -and $_.Size") {
 		t.Errorf("Windows replica disk script falls back to any raw disk:\n%s", script)
 	}
+	if !strings.HasSuffix(MultiNodeTopologyRevision, "-refs4k-datapath") {
+		t.Errorf("the Windows data path layout changed; MultiNodeTopologyRevision %q must change so checkpoints with replicas on NTFS are not restored", MultiNodeTopologyRevision)
+	}
 }
