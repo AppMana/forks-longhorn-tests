@@ -151,7 +151,7 @@ Corrupt CSI block volume staging mount point on node ${node_id} for volume ${vol
     ...    2. Create staging directory under kubelet CSI staging path.
     ...    3. Bind-mount the staging directory to itself to trigger EBUSY-style cleanup behavior.
     ...    4. Create a broken symlink ${volume_name} -> /nonexistent/path/file to trigger ENOENT.
-    ${staging_path} =    Set Variable    /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}
+    ${staging_path} =    Set Variable    ${KUBELET_ROOT_DIR}/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}
     ${target_path} =    Set Variable    ${staging_path}/${volume_name}
     ${fake_device} =    Set Variable    /dev/longhorn/${volume_name}
     Run command on node    ${node_id}    mkdir -p /dev/longhorn
@@ -164,7 +164,7 @@ Verify CSI block volume staging mount point is corrupted on node ${node_id} for 
     [Documentation]    Verify that the CSI block volume staging mount point has been corrupted
     ...    with a broken symlink pointing to /nonexistent/path/file.
     ...    This confirms the corruption created by the explicit host commands in this test keyword.
-    ${staging_path} =    Set Variable    /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}/${volume_name}
+    ${staging_path} =    Set Variable    ${KUBELET_ROOT_DIR}/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}/${volume_name}
     Run command on node ${node_id} and wait for output
     ...    file ${staging_path}
     ...    /nonexistent/path/file
@@ -173,7 +173,7 @@ Verify CSI block volume staging mount point is recovered on node ${node_id} for 
     [Documentation]    Verify that the CSI block volume staging mount point has been recovered
     ...    by confirming the broken symlink pointing to /nonexistent/path/file is no longer present.
     ...    This confirms that the CSI node server has successfully resolved the corrupted mount point.
-    ${staging_path} =    Set Variable    /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}/${volume_name}
+    ${staging_path} =    Set Variable    ${KUBELET_ROOT_DIR}/plugins/kubernetes.io/csi/volumeDevices/staging/${volume_name}/${volume_name}
     Run command on node ${node_id} and not expect output
     ...    file ${staging_path}
     ...    /nonexistent/path/file

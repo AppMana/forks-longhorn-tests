@@ -421,6 +421,7 @@ func TestRobotRunsGracefullyInOwnReportDir(t *testing.T) {
 	for _, want := range []string{
 		"exec -n default " + RobotRunnerPod + " --",
 		"timeout --signal=INT --kill-after=120 1800 ./run.sh -d /tmp/test-report/Mixed ",
+		" -v KUBELET_ROOT_DIR:" + K0sLinuxKubeletRoot + " ",
 		`"Test Linux Engine With Linux And Windows Replicas"`,
 		">/tmp/test-report/Mixed/console.log",
 	} {
@@ -430,6 +431,20 @@ func TestRobotRunsGracefullyInOwnReportDir(t *testing.T) {
 	}
 	if !slices.Contains(robotDestructiveTags, "uninstall") || !slices.Contains(robotDestructiveTags, "node-delete") {
 		t.Fatalf("Robot suites must exclude destructive tags, got %v", robotDestructiveTags)
+	}
+	// k0s Linux workers run kubelet under K0sLinuxKubeletRoot, so host-side
+	// keywords must take the kubelet root from the KUBELET_ROOT_DIR variable.
+	for _, f := range []string{"../e2e/keywords/host.resource", "../e2e/keywords/variables.resource"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f == "../e2e/keywords/host.resource" && strings.Contains(string(b), "/var/lib/kubelet/") {
+			t.Errorf("%s hard-codes /var/lib/kubelet; use ${KUBELET_ROOT_DIR}", f)
+		}
+		if f == "../e2e/keywords/variables.resource" && !strings.Contains(string(b), "${KUBELET_ROOT_DIR}    /var/lib/kubelet\n") {
+			t.Errorf("%s must default ${KUBELET_ROOT_DIR} to /var/lib/kubelet", f)
+		}
 	}
 }
 

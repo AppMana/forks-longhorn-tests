@@ -99,8 +99,8 @@ func robotCommand(name, topology string, duration time.Duration, robotArgs ...st
 	}
 	dir := "/tmp/test-report/" + name
 	return fmt.Sprintf(
-		`k0s kubectl exec -n default %s -- sh -c 'rm -rf %s && mkdir -p %s && LONGHORN_TEST_TOPOLOGY=%s timeout --signal=INT --kill-after=120 %d ./run.sh -d %s %s >%s/console.log 2>&1; rc=$?; tail -n 200 %s/console.log; exit $rc'`,
-		RobotRunnerPod, dir, dir, topology, int(duration.Seconds()), dir, strings.Join(quoted, " "), dir, dir,
+		`k0s kubectl exec -n default %s -- sh -c 'rm -rf %s && mkdir -p %s && LONGHORN_TEST_TOPOLOGY=%s timeout --signal=INT --kill-after=120 %d ./run.sh -d %s -v KUBELET_ROOT_DIR:%s %s >%s/console.log 2>&1; rc=$?; tail -n 200 %s/console.log; exit $rc'`,
+		RobotRunnerPod, dir, dir, topology, int(duration.Seconds()), dir, K0sLinuxKubeletRoot, strings.Join(quoted, " "), dir, dir,
 	)
 }
 
