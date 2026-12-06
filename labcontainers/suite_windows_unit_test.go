@@ -76,34 +76,24 @@ var goReleaseVersion = regexp.MustCompile(`^go1\.(\d+)(?:\.\d+|rc\d+)?$`)
 var windowsNativeUnitTests = []struct {
 	Name   string
 	Binary string
-	// Args holds the test binary's arguments per windowsNativeUnitVolumes name.
-	Args map[string][]string
+	Args   []string
 }{
-	{"SparseTools", "sparse_windows.test.exe", map[string][]string{
-		"NTFS":    {"-test.v"},
-		"ReFS":    {"-test.v"},
-		"ReFS64K": {"-test.v"},
-	}},
-	// Replicas refuse volumes that report sparse allocation in 64 KiB units:
-	// there only the refusal and the tests that construct no replica run.
-	{"EngineReplica", "replica_windows.test.exe", map[string][]string{
-		"NTFS":    windowsReplicaRefusalArgs,
-		"ReFS":    {"-test.v", "-check.v"},
-		"ReFS64K": windowsReplicaRefusalArgs,
-	}},
+	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
+	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
 }
 
-var windowsReplicaRefusalArgs = []string{"-test.v", "-test.run", "^(TestNewChecksAllocationGranularity|TestGoVersionAtLeast|TestBuiltWithPOSIXRemoveAll|TestRemoveNameThenLinkOverOpenImage)$"}
-
-// windowsNativeUnitVolumes are NTFS on C: and ReFS with 64 KiB clusters,
-// which replicas refuse, and the ReFS replica volume (4 KiB clusters) on R:.
+// windowsNativeUnitVolumes are the system NTFS volume, which allocates
+// sparse files in 64 KiB units, and ReFS VHDX volumes with 4 KiB and 64 KiB
+// clusters. Every suite runs in full on each.
 var windowsNativeUnitVolumes = []struct {
 	Name string
 	Dir  string
+	// Cluster is the ReFS cluster size of the VHDX volume; 0 is C:.
+	Cluster int
 }{
-	{"NTFS", `C:\LabQualification\unit-tmp`},
-	{"ReFS", `R:\longhorn\unit-tmp`},
-	{"ReFS64K", `C:\LabQualification\refs64k\unit-tmp`},
+	{"NTFS", `C:\LabQualification\unit-tmp`, 0},
+	{"ReFS4K", `C:\LabQualification\refs4k\unit-tmp`, 4096},
+	{"ReFS64K", `C:\LabQualification\refs64k\unit-tmp`, 65536},
 }
 
 // windowsNativeUnitRedBaselines are pre-fix builds placed under extra\ on the
@@ -207,7 +197,7 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(u.Name+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
-				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args[v.Name], v.Dir))...)
+				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args, v.Dir))...)
 				t.Logf("%s on %s output:\n%s\n%s", u.Binary, v.Dir, r.GetStdout(), r.GetStderr())
 				if r.GetExitCode() != 0 {
 					t.Fatalf("%s on %s failed with exit %d", u.Binary, v.Dir, r.GetExitCode())
@@ -289,16 +279,16 @@ func cmdQuotedArgs(args []string) string {
 	return strings.Join(quoted, " ")
 }
 
-// windowsNativeUnitVolumesScript prepares the native unit volumes beyond C:
-// and R:. ReFS with 64 KiB clusters reports sparse allocation in 64 KiB units
-// like NTFS, so replicas refuse it as well.
-func windowsNativeUnitVolumesScript() string {
-	return `$ErrorActionPreference = 'Stop'
-$vhd = 'C:\LabQualification\refs64k.vhdx'
-$mount = 'C:\LabQualification\refs64k\'
+// windowsReFSVolumeScript creates, attaches and mounts a ReFS VHDX with the
+// given cluster size at C:\LabQualification\refs<n>k\.
+func windowsReFSVolumeScript(cluster int) string {
+	name := fmt.Sprintf("refs%dk", cluster/1024)
+	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$vhd = 'C:\LabQualification\%[1]s.vhdx'
+$mount = 'C:\LabQualification\%[1]s\'
 if (-not (Test-Path $vhd)) {
-  "create vdisk file=$vhd maximum=4096 type=expandable" | Out-File -Encoding ascii C:\LabQualification\refs64k-diskpart.txt
-  diskpart /s C:\LabQualification\refs64k-diskpart.txt | Out-Null
+  "create vdisk file=$vhd maximum=4096 type=expandable" | Out-File -Encoding ascii C:\LabQualification\%[1]s-diskpart.txt
+  diskpart /s C:\LabQualification\%[1]s-diskpart.txt | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "diskpart failed to create $vhd" }
 }
 $image = Get-DiskImage -ImagePath $vhd
@@ -310,7 +300,7 @@ $disk = Get-Disk -Number $image.Number
 if ($disk.PartitionStyle -eq 'RAW') {
   Initialize-Disk -Number $disk.Number -PartitionStyle GPT
   $new = New-Partition -DiskNumber $disk.Number -UseMaximumSize
-  Format-Volume -Partition $new -FileSystem ReFS -AllocationUnitSize 65536 -NewFileSystemLabel 'LHREFS64K' -Confirm:$false | Out-Null
+  Format-Volume -Partition $new -FileSystem ReFS -AllocationUnitSize %[2]d -NewFileSystemLabel 'LH%[3]s' -Confirm:$false | Out-Null
 }
 $part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -eq 'Basic'
 if ($part.AccessPaths -notcontains $mount) {
@@ -318,16 +308,21 @@ if ($part.AccessPaths -notcontains $mount) {
   Add-PartitionAccessPath -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber -AccessPath $mount
 }
 $volume = Get-Volume -Partition $part
-if ($volume.FileSystem -ne 'ReFS' -or $volume.AllocationUnitSize -ne 65536) {
-  throw "$mount is $($volume.FileSystem) with $($volume.AllocationUnitSize)-byte clusters, not ReFS with 64 KiB clusters"
+if ($volume.FileSystem -ne 'ReFS' -or $volume.AllocationUnitSize -ne %[2]d) {
+  throw "$mount is $($volume.FileSystem) with $($volume.AllocationUnitSize)-byte clusters, not ReFS with %[2]d-byte clusters"
 }
-`
+`, name, cluster, strings.ToUpper(name))
 }
 
 func prepareWindowsNativeUnitVolumes(t *testing.T, h *labExecHelper) {
 	t.Helper()
-	r := h.execRaw(MultiNodeWindowsNames[0], 5*time.Minute, h.psArgs(windowsNativeUnitVolumesScript())...)
-	if r.GetExitCode() != 0 {
-		t.Fatalf("preparing the native unit volumes failed with exit %d: %s\n%s", r.GetExitCode(), r.GetStdout(), r.GetStderr())
+	for _, v := range windowsNativeUnitVolumes {
+		if v.Cluster == 0 {
+			continue
+		}
+		r := h.execRaw(MultiNodeWindowsNames[0], 5*time.Minute, h.psArgs(windowsReFSVolumeScript(v.Cluster))...)
+		if r.GetExitCode() != 0 {
+			t.Fatalf("preparing the %s native unit volume failed with exit %d: %s\n%s", v.Name, r.GetExitCode(), r.GetStdout(), r.GetStderr())
+		}
 	}
 }

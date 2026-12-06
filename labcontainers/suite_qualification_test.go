@@ -829,7 +829,7 @@ if (!(Get-NetFirewallRule -Name LabQualificationCalicoVXLAN -ErrorAction Silentl
 Set-Service -Name MSiSCSI -StartupType Automatic
 Start-Service -Name MSiSCSI
 New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
-`+windowsReplicaDiskScript(), time.Now().UTC().Format(time.RFC3339), DataSubnet, DataSubnet)
+`+windowsReplicaDataPathScript(), time.Now().UTC().Format(time.RFC3339), DataSubnet, DataSubnet)
 			r := h.execRaw(wn, 3*time.Minute, h.psArgs(prepScript)...)
 			if r.GetExitCode() != 0 {
 				winErrs <- fmt.Errorf("%s prep failed (%d): %s\n%s", wn, r.GetExitCode(), r.GetStdout(), r.GetStderr())
@@ -1589,33 +1589,12 @@ grep -q '^HugePages_Total: *1024$' /proc/meminfo
 test -b /dev/disk/by-id/virtio-lc-` + LinuxBlockDiskName + `
 `
 
-// windowsReplicaDiskScript prepares the Windows node's Longhorn replica disk:
-// the dedicated virtio disk formatted ReFS with 4 KiB clusters, the only
-// layout whose sparse allocation the replica can map per 4 KiB block. It is
-// R: for the native unit stage and is mounted at C:\var\lib\longhorn, the
-// Windows default data path, so the default disk is on it.
-func windowsReplicaDiskScript() string {
-	return `$disk = Get-Disk | Where-Object { $_.SerialNumber -ne $null -and $_.SerialNumber.Trim() -eq 'lc-` + WindowsReFSDisk + `' } | Select-Object -First 1
-if ($null -eq $disk) { throw 'replica disk lc-` + WindowsReFSDisk + ` not found' }
-if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
-if ($disk.IsReadOnly) { Set-Disk -Number $disk.Number -IsReadOnly $false }
-if ($disk.PartitionStyle -eq 'RAW') {
-  Initialize-Disk -Number $disk.Number -PartitionStyle GPT
-  $new = New-Partition -DiskNumber $disk.Number -UseMaximumSize -DriveLetter R
-  Format-Volume -Partition $new -FileSystem ReFS -AllocationUnitSize 4096 -NewFileSystemLabel 'LHREFS' -Confirm:$false | Out-Null
-}
-$volume = Get-Volume -DriveLetter R
-if ($volume.FileSystem -ne 'ReFS' -or $volume.AllocationUnitSize -ne 4096) {
-  throw "R: is $($volume.FileSystem) with $($volume.AllocationUnitSize)-byte clusters, not ReFS with 4 KiB clusters"
-}
-$part = Get-Partition -DriveLetter R
-$dataPath = 'C:\var\lib\longhorn\'
-if ($part.AccessPaths -notcontains $dataPath) {
-  New-Item -ItemType Directory -Force $dataPath | Out-Null
-  if (Get-ChildItem -Force $dataPath) { throw "$dataPath is not empty; it cannot become the mount point of the replica disk" }
-  Add-PartitionAccessPath -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber -AccessPath $dataPath
-}
-if ((Get-Partition -DriveLetter R).AccessPaths -notcontains $dataPath) { throw "replica disk is not mounted at $dataPath" }
-New-Item -ItemType Directory -Force 'R:\longhorn' | Out-Null
+// windowsReplicaDataPathScript creates C:\var\lib\longhorn, the Windows
+// default data path, on the system NTFS volume. Replicas there are what the
+// qualification proves; the native unit stage adds ReFS VHDX volumes.
+func windowsReplicaDataPathScript() string {
+	return `New-Item -ItemType Directory -Force 'C:\var\lib\longhorn' | Out-Null
+$volume = Get-Volume -DriveLetter C
+if ($volume.FileSystem -ne 'NTFS') { throw "C: is $($volume.FileSystem), not NTFS" }
 `
 }

@@ -603,7 +603,8 @@ func TestRustFSBackupstoreEndpointResolvesOnWindowsNodes(t *testing.T) {
 }
 
 // TestWindowsNativeUnitTestsRunOnEachFilesystem keeps the native Windows unit
-// stage in qualify-all, running every binary on NTFS and on ReFS.
+// stage in qualify-all, running every binary in full on NTFS and on ReFS with
+// 4 KiB and 64 KiB clusters.
 func TestWindowsNativeUnitTestsRunOnEachFilesystem(t *testing.T) {
 	mk, err := os.ReadFile("Makefile")
 	if err != nil {
@@ -620,30 +621,11 @@ func TestWindowsNativeUnitTestsRunOnEachFilesystem(t *testing.T) {
 		if !strings.Contains(string(media), `stage / "`+u.Binary+`"`) {
 			t.Errorf("package_media.py does not build %s", u.Binary)
 		}
+		if strings.Contains(strings.Join(u.Args, " "), "-test.run") {
+			t.Errorf("%s must run its whole package on every volume, got %q", u.Name, u.Args)
+		}
 		for _, v := range windowsNativeUnitVolumes {
-			args, ok := u.Args[v.Name]
-			if !ok {
-				t.Errorf("%s has no arguments for %s", u.Name, v.Name)
-			}
-			checkWindowsNativeUnitScript(t, u.Binary, u.Binary, args, v.Dir)
-		}
-	}
-	// NTFS reports sparse allocation in 64 KiB units, so replicas refuse it:
-	// the replica suite runs on ReFS, and on NTFS only the refusal and tests
-	// that construct no replica run.
-	for _, u := range windowsNativeUnitTests {
-		if u.Name != "EngineReplica" {
-			continue
-		}
-		if refs64k := strings.Join(u.Args["ReFS64K"], " "); refs64k != strings.Join(u.Args["NTFS"], " ") {
-			t.Errorf("EngineReplica on ReFS with 64 KiB clusters must run the NTFS refusal set, got %q", refs64k)
-		}
-		ntfs := strings.Join(u.Args["NTFS"], " ")
-		if !strings.Contains(ntfs, "-test.run ^(TestNewChecksAllocationGranularity|") || strings.Contains(ntfs, "-check.") {
-			t.Errorf("EngineReplica on NTFS must run the allocation refusal and no replica suite, got %q", ntfs)
-		}
-		if refs := strings.Join(u.Args["ReFS"], " "); refs != "-test.v -check.v" {
-			t.Errorf("EngineReplica on ReFS must run the whole package, got %q", refs)
+			checkWindowsNativeUnitScript(t, u.Binary, u.Binary, u.Args, v.Dir)
 		}
 	}
 	for _, r := range windowsNativeUnitRedBaselines {
@@ -666,18 +648,28 @@ func TestWindowsNativeUnitTestsRunOnEachFilesystem(t *testing.T) {
 	if !strings.Contains(string(mk), "\ntest-windows-unit-red:") || strings.Contains(qualifyAll, "test-windows-unit-red") {
 		t.Errorf("Makefile must offer test-windows-unit-red outside qualify-all")
 	}
-	got := map[string]bool{}
+	got := map[string]int{}
 	for _, v := range windowsNativeUnitVolumes {
-		got[v.Name] = true
-	}
-	if !got["NTFS"] || !got["ReFS"] || !got["ReFS64K"] {
-		t.Errorf("native Windows unit tests must cover NTFS, ReFS and ReFS with 64 KiB clusters, got %v", got)
-	}
-	volumes := windowsNativeUnitVolumesScript()
-	for _, want := range []string{"-FileSystem ReFS -AllocationUnitSize 65536", "AllocationUnitSize -ne 65536", `C:\LabQualification\refs64k\`, "Mount-DiskImage"} {
-		if !strings.Contains(volumes, want) {
-			t.Errorf("native unit volume script lacks %q", want)
+		got[v.Name] = v.Cluster
+		if v.Cluster == 0 {
+			if !strings.HasPrefix(v.Dir, `C:\LabQualification\`) {
+				t.Errorf("the NTFS volume must be C:, got %s", v.Dir)
+			}
+			continue
 		}
+		volume := windowsReFSVolumeScript(v.Cluster)
+		mount := fmt.Sprintf(`C:\LabQualification\refs%dk\`, v.Cluster/1024)
+		for _, want := range []string{fmt.Sprintf("-FileSystem ReFS -AllocationUnitSize %d", v.Cluster), fmt.Sprintf("AllocationUnitSize -ne %d", v.Cluster), mount, "Mount-DiskImage"} {
+			if !strings.Contains(volume, want) {
+				t.Errorf("%s volume script lacks %q", v.Name, want)
+			}
+		}
+		if !strings.HasPrefix(v.Dir, mount) {
+			t.Errorf("%s runs in %s, not on its VHDX at %s", v.Name, v.Dir, mount)
+		}
+	}
+	if c, ok := got["NTFS"]; !ok || c != 0 || got["ReFS4K"] != 4096 || got["ReFS64K"] != 65536 {
+		t.Errorf("native Windows unit tests must cover NTFS on C: and ReFS VHDX volumes with 4 KiB and 64 KiB clusters, got %v", got)
 	}
 }
 
@@ -922,29 +914,23 @@ func checkWindowsNativeUnitScript(t *testing.T, src, binary string, args []strin
 	}
 }
 
-// Longhorn replica disks on Windows need ReFS with 4 KiB clusters, the only
-// layout that reports sparse allocation per 4 KiB block. The Windows default
-// data path is C:\var\lib\longhorn, so the lab mounts its ReFS volume there.
-func TestWindowsReplicaDiskIsReFSWith4KiBClustersAtTheDataPath(t *testing.T) {
-	script := windowsReplicaDiskScript()
-	for _, want := range []string{
-		"'lc-" + WindowsReFSDisk + "'",
-		"throw",
-		"-FileSystem ReFS",
-		"-AllocationUnitSize 4096",
-		"AllocationUnitSize -ne 4096",
-		"Add-PartitionAccessPath",
-		`'C:\var\lib\longhorn\'`,
-		`'R:\longhorn'`,
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("Windows replica disk script lacks %q:\n%s", want, script)
+// Windows replicas keep the default data path, C:\var\lib\longhorn on the
+// system NTFS volume; the lab adds no dedicated replica disk. ReFS with 4 KiB
+// and 64 KiB clusters is covered by the native unit stage's VHDX volumes.
+func TestWindowsReplicaDiskIsTheDefaultNTFSDataPath(t *testing.T) {
+	for name, ext := range LonghornMultiNodeSpecs() {
+		if !strings.HasPrefix(name, "windows") {
+			continue
+		}
+		if len(ext.GetDisks()) != 0 {
+			t.Errorf("%s has extra disks %v; Windows replicas use the default NTFS data path", name, ext.GetDisks())
 		}
 	}
-	if strings.Contains(script, "PartitionStyle -eq 'RAW' -and $_.Size") {
-		t.Errorf("Windows replica disk script falls back to any raw disk:\n%s", script)
+	prep := windowsReplicaDataPathScript()
+	if !strings.Contains(prep, `C:\var\lib\longhorn`) || strings.Contains(prep, "Add-PartitionAccessPath") || strings.Contains(prep, "Format-Volume") {
+		t.Errorf("Windows node preparation must create C:\\var\\lib\\longhorn on the system volume and format or mount nothing:\n%s", prep)
 	}
-	if !strings.HasSuffix(MultiNodeTopologyRevision, "-refs4k-datapath") {
-		t.Errorf("the Windows data path layout changed; MultiNodeTopologyRevision %q must change so checkpoints with replicas on NTFS are not restored", MultiNodeTopologyRevision)
+	if !strings.HasSuffix(MultiNodeTopologyRevision, "-ntfs-datapath") {
+		t.Errorf("the Windows disks changed; MultiNodeTopologyRevision %q must change so checkpoints with the dedicated ReFS disk are not restored", MultiNodeTopologyRevision)
 	}
 }
