@@ -70,6 +70,10 @@ LINUX_V1122_IMAGES = [
 
 PARROT_QCOW2_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.qcow2"
 PARROT_RAW_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaws.com/parrot.raw"
+# Kernel release of the labcontainers/vm-ubuntu:jammy image (topology.go
+# LinuxVMKernelRelease). uio_pci_generic and nvme_tcp, which Longhorn's V2
+# data engine needs, ship in this package rather than linux-modules.
+LINUX_VM_KERNEL_MODULES_EXTRA = "linux-modules-extra-5.15.0-181-generic"
 
 
 def run(cmd, cwd=None, env=None):
@@ -258,10 +262,11 @@ def main() -> None:
         bins = work / "bins"
         oci_dir = work / "oci"
         debs = stage / "debs"
+        kernel_debs = stage / "kernel-debs"
         bi_dir = stage / "backing-images"
         charts_dir = stage / "charts"
         snap_dir = stage / "csi-snapshotter"
-        for d in (stage, bins, oci_dir, debs, bi_dir, charts_dir, snap_dir):
+        for d in (stage, bins, oci_dir, debs, kernel_debs, bi_dir, charts_dir, snap_dir):
             d.mkdir(parents=True, exist_ok=True)
 
         mgr_sha = subprocess.check_output(["git", "-C", str(mgr_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
@@ -441,6 +446,15 @@ def main() -> None:
                 "apt-get update && apt-get install -y --download-only -o Dir::Cache::archives=/debs "
                 "open-iscsi nfs-common cryptsetup cryptsetup-bin dmsetup xfsprogs "
                 "&& rm -f /debs/lock /debs/partial/* 2>/dev/null || true && rmdir /debs/partial 2>/dev/null || true && chmod -R a+rX /debs",
+            ]
+        )
+
+        # The VM already has the matching linux-image; download only this package.
+        run(
+            [
+                "docker", "run", "--rm", "-v", f"{kernel_debs}:/debs", "-w", "/debs",
+                "ubuntu:22.04", "sh", "-ec",
+                f"apt-get update && apt-get download {LINUX_VM_KERNEL_MODULES_EXTRA} && chmod a+r /debs/*.deb",
             ]
         )
 

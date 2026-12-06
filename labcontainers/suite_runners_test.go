@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +91,65 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 // checkpoint, and the v1.12.2 -> v1.13.0 upgrade has its own stage.
 var robotDestructiveTags = []string{"-e", "uninstall", "-e", "upgrade", "-e", "node-delete"}
 
+type robotSuite struct {
+	name     string
+	args     []string
+	deadline time.Duration
+}
+
+// robotExcludedTests lists, per suite, tests removed by exact name and why.
+var robotExcludedTests = map[string]map[string]string{
+	"Backup": {
+		"Test Backupstore With Existing Backups": "reads backups, a backing image backup and a system backup preloaded in upstream's private s3://longhorn-test-backupstore bucket with the host-provider-cred-secret AWS credentials; the isolated lab has no equivalent store or credentials",
+	},
+}
+
+var coreRobotSuites = []robotSuite{
+	{"BasicCore", []string{"-s", "test_basic", "-i", "coretest"}, 75 * time.Minute},
+	{"PersistentVolumeClaim", []string{"-s", "test_persistentvolumeclaim"}, 75 * time.Minute},
+	{"CSI", []string{"-s", "test_csi"}, 75 * time.Minute},
+	{"CSISnapshotter", []string{"-s", "test_csi_snapshotter"}, 75 * time.Minute},
+	{"Snapshot", []string{"-s", "test_snapshot"}, 75 * time.Minute},
+	{"CloningCore", []string{"-s", "test_cloning", "-i", "coretest"}, 75 * time.Minute},
+	{"Backup", []string{"-s", "test_backup"}, 120 * time.Minute},
+	{"ExpansionCore", []string{"-s", "test_expansion", "-i", "coretest"}, 75 * time.Minute},
+	{"HA", []string{"-s", "test_ha"}, 75 * time.Minute},
+	{"RWXVolume", []string{"-s", "test_rwx_volume"}, 120 * time.Minute},
+	{"RecurringJob", []string{"-s", "test_recurringjob"}, 120 * time.Minute},
+	{"Orphan", []string{"-s", "test_orphan"}, 75 * time.Minute},
+	{"EncryptedVolumeCore", []string{"-s", "test_encrypted_volume", "-i", "coretest"}, 75 * time.Minute},
+	{"SupportBundle", []string{"-s", "test_support_bundle"}, 75 * time.Minute},
+	{"Tagging", []string{"-s", "test_tagging"}, 75 * time.Minute},
+	{"InstanceManagerCrash", []string{"-s", "instance_manager_crash", "-e", "v2"}, 120 * time.Minute},
+	{"NodeDrain", []string{"-s", "node_drain"}, 120 * time.Minute},
+}
+
+func (s robotSuite) robotArgs() []string {
+	args := slices.Clone(s.args)
+	for _, name := range slices.Sorted(maps.Keys(robotExcludedTests[s.name])) {
+		args = append(args, "--prerunmodifier", "exclude_tests.ExcludeTests:"+name)
+	}
+	return append(args, robotDestructiveTags...)
+}
+
+// robotExecMargin is the time runRobotCommand allows past a suite deadline
+// for Robot's SIGINT shutdown and report collection.
+const robotExecMargin = 5 * time.Minute
+
+// windowsRobotSuitesDeadline covers WindowsV1FullTopology and
+// WindowsV1LinuxMixedReplicaTopology with their exec margins.
+const windowsRobotSuitesDeadline = 90*time.Minute + 30*time.Minute + 2*robotExecMargin
+
+// robotStageBudget is the worst case of every suite running to its deadline,
+// rounded up to whole hours, plus an hour for the clean restore and teardown.
+func robotStageBudget() time.Duration {
+	worst := windowsRobotSuitesDeadline
+	for _, s := range coreRobotSuites {
+		worst += s.deadline + robotExecMargin
+	}
+	return (worst+time.Hour-1)/time.Hour*time.Hour + time.Hour
+}
+
 // robotCommand runs one Robot invocation inside the runner Pod with its own
 // report directory. Robot gets SIGINT at the deadline so it stops gracefully
 // and still writes output.xml; the console log is kept in the report.
@@ -110,7 +171,7 @@ func shellQuote(s string) string {
 
 func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession, name, topology string, duration time.Duration, robotArgs ...string) {
 	t.Helper()
-	r := h.execRaw("linux-1", duration+5*time.Minute, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
+	r := h.execRaw("linux-1", duration+robotExecMargin, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
 	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())
 	dir := "/tmp/test-report/" + name
 	saveSuiteReport(t, h, meta.StateDir, "robot", "cat "+dir+"/output.xml", name+"-output.xml")
@@ -127,7 +188,7 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_ROBOT") != "1" {
 		t.Skip("set LABCONTAINERS_RUN_ROBOT=1 to run the Robot E2E suites on the mixed cluster")
 	}
-	_, _, h, meta := attachSavedMultiNodeSession(t, 16*time.Hour)
+	_, _, h, meta := attachSavedMultiNodeSession(t, robotStageBudget())
 	restoreCleanLH1130IfRequested(t, h, meta)
 	stopCtl := h.startHostControlPoller()
 	defer stopCtl()
@@ -158,33 +219,11 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 		runRobotCommand(t, h, meta, "WindowsV1LinuxMixedReplicaTopology", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
 	})
 
-	coreSuites := []struct {
-		name string
-		args []string
-	}{
-		{"BasicCore", []string{"-s", "test_basic", "-i", "coretest"}},
-		{"PersistentVolumeClaim", []string{"-s", "test_persistentvolumeclaim"}},
-		{"CSI", []string{"-s", "test_csi"}},
-		{"CSISnapshotter", []string{"-s", "test_csi_snapshotter"}},
-		{"Snapshot", []string{"-s", "test_snapshot"}},
-		{"CloningCore", []string{"-s", "test_cloning", "-i", "coretest"}},
-		{"Backup", []string{"-s", "test_backup"}},
-		{"ExpansionCore", []string{"-s", "test_expansion", "-i", "coretest"}},
-		{"HA", []string{"-s", "test_ha"}},
-		{"RWXVolume", []string{"-s", "test_rwx_volume"}},
-		{"RecurringJob", []string{"-s", "test_recurringjob"}},
-		{"Orphan", []string{"-s", "test_orphan"}},
-		{"EncryptedVolumeCore", []string{"-s", "test_encrypted_volume", "-i", "coretest"}},
-		{"SupportBundle", []string{"-s", "test_support_bundle"}},
-		{"Tagging", []string{"-s", "test_tagging"}},
-		{"InstanceManagerCrash", []string{"-s", "instance_manager_crash", "-e", "v2"}},
-		{"NodeDrain", []string{"-s", "node_drain"}},
-	}
-	for _, sc := range coreSuites {
+	for _, sc := range coreRobotSuites {
 		sc := sc
 		t.Run(sc.name, func(t *testing.T) {
 			h := h.forT(t)
-			runRobotCommand(t, h, meta, sc.name, "linux", 75*time.Minute, append(sc.args, robotDestructiveTags...)...)
+			runRobotCommand(t, h, meta, sc.name, "linux", sc.deadline, sc.robotArgs()...)
 		})
 	}
 }

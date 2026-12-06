@@ -17,8 +17,8 @@ export GOWORK := off
 .PHONY: exec test-contracts media provision test-windows-unit test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems|WindowsGoToolchainRecord|HostControlServerStartsSupervised)$$' .
-	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest keywords.test_node_scheduling_topology keywords.test_snapshot_size_diagnostics keywords.test_topology_keywords workload.test_workload_checksum
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems|WindowsGoToolchainRecord|HostControlServerStartsSupervised|LabSizedForUpstreamBackupTiming|LinuxWorkersProvideV2DataEngine|WindowsWorkersOptOutOfV2DataEngine|RobotSuiteDeadlinesAndExclusions)$$' .
+	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest test_exclude_tests keywords.test_node_scheduling_topology keywords.test_v2_data_engine_nodes keywords.test_snapshot_size_diagnostics keywords.test_topology_keywords workload.test_workload_checksum
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
@@ -45,7 +45,7 @@ test-robot:
 	LABCONTAINERS_RUN_ROBOT=1 \
 	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
-	$(GO) test -v -timeout 16h -run '^TestMixedClusterLonghornRobotSuites$$' .
+	$(GO) test -v -timeout 30h -run '^TestMixedClusterLonghornRobotSuites$$' .
 
 test-pytest:
 	LABCONTAINERS_RUN_PYTEST=1 \

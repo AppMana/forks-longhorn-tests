@@ -22,6 +22,9 @@ const (
 	LinuxDataDiskName  = "lh-linux"
 	LinuxExtraDiskName = "lh-extra"
 	WindowsReFSDisk    = "lh-refs"
+	LinuxBlockDiskName = "lh-block"
+
+	LinuxVMKernelRelease = "5.15.0-181-generic"
 
 	// K0sWindowsKubeletRoot is the kubelet --root-dir k0s gives Windows workers.
 	K0sWindowsKubeletRoot = `C:\var\lib\k0s\kubelet`
@@ -42,7 +45,7 @@ var (
 	RobotRunnerPod   = "longhorn-test-runner"
 	// MultiNodeTopologyRevision labels checkpoints; change it whenever the
 	// node layout or base cluster shape changes.
-	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4"
+	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block"
 	PytestRunnerPod           = "longhorn-pytest-runner"
 	MultiNodeWindowsNames     = []string{"windows-1", "windows-2"}
 	MultiNodeIPs              = map[string]string{
@@ -154,10 +157,10 @@ func LonghornMultiNodeTopology(linuxImage, windowsImage, switchImage, qualISO, l
 					NetworkMode:     "none",
 					ImagePullPolicy: "Never",
 				},
-				"linux-1":   vm(linuxImage, "8192", "6", linuxQEMUArgs),
-				"linux-2":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
-				"linux-3":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
-				"linux-4":   vm(linuxImage, "4096", "4", linuxQEMUArgs),
+				"linux-1":   vm(linuxImage, "8192", "8", linuxQEMUArgs),
+				"linux-2":   vm(linuxImage, "6144", "8", linuxQEMUArgs),
+				"linux-3":   vm(linuxImage, "6144", "8", linuxQEMUArgs),
+				"linux-4":   vm(linuxImage, "6144", "8", linuxQEMUArgs),
 				"windows-1": vm(windowsImage, "12288", "8", windowsQEMUArgs),
 				"windows-2": vm(windowsImage, "12288", "8", windowsQEMUArgs),
 			},
@@ -187,6 +190,12 @@ func LonghornMultiNodeSpecs() map[string]*labv1.NodeExtension {
 			},
 		}
 	}
+	// Longhorn workers also get an unformatted disk for V2 block-type disks.
+	linuxWorkerDisks := func(stateGiB uint64) *labv1.NodeExtension {
+		n := linuxDisks(stateGiB)
+		n.Disks = append(n.Disks, &labv1.Disk{Name: LinuxBlockDiskName, SizeBytes: 12 * gib})
+		return n
+	}
 	windowsDisks := func() *labv1.NodeExtension {
 		return &labv1.NodeExtension{
 			Control: "qga",
@@ -197,9 +206,9 @@ func LonghornMultiNodeSpecs() map[string]*labv1.NodeExtension {
 	}
 	return map[string]*labv1.NodeExtension{
 		"linux-1":   linuxDisks(64),
-		"linux-2":   linuxDisks(48),
-		"linux-3":   linuxDisks(48),
-		"linux-4":   linuxDisks(48),
+		"linux-2":   linuxWorkerDisks(48),
+		"linux-3":   linuxWorkerDisks(48),
+		"linux-4":   linuxWorkerDisks(48),
 		"windows-1": windowsDisks(),
 		"windows-2": windowsDisks(),
 	}

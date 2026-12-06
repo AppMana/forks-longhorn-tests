@@ -692,3 +692,158 @@ func TestHostControlServerStartsSupervised(t *testing.T) {
 		}
 	}
 }
+
+// TestLabSizedForUpstreamBackupTiming gives the Longhorn workers and the
+// RustFS host (linux-1) enough vCPU to meet upstream backup timing, and the
+// workers room for 2 GiB of V2 hugepages on top of their former 4 GiB.
+func TestLabSizedForUpstreamBackupTiming(t *testing.T) {
+	multi := LonghornMultiNodeTopology("linux-vm:test", "windows-vm:test", "alpine:3.20", "/tmp/qual.iso", "/tmp/lh.iso")
+	for _, n := range MultiNodeLinuxNames {
+		env := multi.Topology.Nodes[n].Env
+		if env["QEMU_SMP"] != "8" {
+			t.Errorf("%s QEMU_SMP=%s, want 8", n, env["QEMU_SMP"])
+		}
+	}
+	for _, n := range LinuxWorkerNames {
+		if got := multi.Topology.Nodes[n].Env["QEMU_MEMORY"]; got != "6144" {
+			t.Errorf("%s QEMU_MEMORY=%s, want 6144 (4096 + 2048 MiB hugepages)", n, got)
+		}
+	}
+	if MultiNodeTopologyRevision == "control-plane-linux-1-workers-linux-2-4" {
+		t.Error("node sizing and disks changed; MultiNodeTopologyRevision must change so old checkpoints are not restored")
+	}
+}
+
+// TestLinuxWorkersProvideV2DataEngine provisions what Longhorn's V2 data
+// engine requires on each Linux worker: 1024 2 MiB hugepages before kubelet
+// starts, the vfio/uio/nvme-tcp modules, and an unformatted block disk.
+func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
+	specs := LonghornMultiNodeSpecs()
+	hasBlock := func(n string) bool {
+		for _, d := range specs[n].Disks {
+			if d.Name == LinuxBlockDiskName {
+				return true
+			}
+		}
+		return false
+	}
+	for _, n := range LinuxWorkerNames {
+		if !hasBlock(n) {
+			t.Errorf("%s has no %s disk", n, LinuxBlockDiskName)
+		}
+	}
+	if hasBlock("linux-1") {
+		t.Error("linux-1 is not a Longhorn worker and needs no V2 block disk")
+	}
+	script := linuxV2DataEngineHostScript
+	for _, want := range []string{
+		"vm.nr_hugepages = 1024",
+		"sysctl -w vm.nr_hugepages=1024",
+		"HugePages_Total: *1024$",
+		"modprobe vfio_pci",
+		"modprobe uio_pci_generic",
+		"modprobe nvme_tcp",
+		"/etc/modules-load.d/longhorn-v2.conf",
+		`test "$(uname -r)" = "` + LinuxVMKernelRelease + `"`,
+		"dpkg -i /mnt/longhorn/kernel-debs/linux-modules-extra-" + LinuxVMKernelRelease + "_",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("V2 host script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "|| true") {
+		t.Errorf("V2 host script must fail when a requirement cannot be met:\n%s", script)
+	}
+	if strings.Contains(script, string(LinuxBlockDiskName)) && strings.Contains(script, "mkfs") {
+		t.Error("the V2 block disk must stay unformatted")
+	}
+	runner := testRunnerPodManifest(RobotRunnerPod, "linux-1", true, "runner:test", "engine:test")
+	if !strings.Contains(runner, "- name: BLOCK_DEV_PATH\n      value: \"/dev/disk/by-id/virtio-lc-"+LinuxBlockDiskName+"\"") {
+		t.Errorf("runner must point BLOCK_DEV_PATH at the V2 block disk:\n%s", runner)
+	}
+	media, err := os.ReadFile("package_media.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(media), `"linux-modules-extra-`+LinuxVMKernelRelease+`"`) {
+		t.Error("package_media.py must stage linux-modules-extra for the VM kernel")
+	}
+}
+
+// TestWindowsWorkersOptOutOfV2DataEngine registers Windows workers with
+// Longhorn's upstream V2 opt-out label through kubelet --node-labels.
+func TestWindowsWorkersOptOutOfV2DataEngine(t *testing.T) {
+	argv := windowsWorkerInstallArgs("windows-1", WindowsNodeIP)
+	i := slices.Index(argv, "--kubelet-extra-args")
+	if i < 0 || i+1 >= len(argv) {
+		t.Fatalf("no --kubelet-extra-args in %v", argv)
+	}
+	extra := strings.Fields(argv[i+1])
+	for _, want := range []string{"--node-ip=" + WindowsNodeIP, "--hostname-override=windows-1", "--node-labels=node.longhorn.io/disable-v2-data-engine=true"} {
+		if !slices.Contains(extra, want) {
+			t.Errorf("kubelet extra args %v lack %s", extra, want)
+		}
+	}
+	src, err := os.ReadFile("suite_qualification_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "windowsWorkerInstallArgs(wn, winIP)") {
+		t.Error("Windows join must use windowsWorkerInstallArgs")
+	}
+}
+
+// TestRobotSuiteDeadlinesAndExclusions gives the suites that power-cycle VMs
+// or move large backups 120 minutes, excludes tests by exact name only with a
+// recorded reason, and keeps the go test timeout above the worst case.
+func TestRobotSuiteDeadlinesAndExclusions(t *testing.T) {
+	long := []string{"Backup", "RWXVolume", "RecurringJob", "InstanceManagerCrash", "NodeDrain"}
+	var worst time.Duration
+	for _, s := range coreRobotSuites {
+		want := 75 * time.Minute
+		if slices.Contains(long, s.name) {
+			want = 120 * time.Minute
+		}
+		if s.deadline != want {
+			t.Errorf("%s deadline %v, want %v", s.name, s.deadline, want)
+		}
+		worst += s.deadline + robotExecMargin
+	}
+	worst += windowsRobotSuitesDeadline
+	if robotStageBudget() < worst {
+		t.Errorf("robot stage budget %v is below the worst case %v", robotStageBudget(), worst)
+	}
+	mk, err := os.ReadFile("Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("-timeout %dh -run '^TestMixedClusterLonghornRobotSuites$$'", int(robotStageBudget().Hours()))
+	if !strings.Contains(string(mk), want) {
+		t.Errorf("Makefile test-robot must use %q", want)
+	}
+	if robotStageBudget()%time.Hour != 0 {
+		t.Errorf("robot stage budget %v must be whole hours", robotStageBudget())
+	}
+
+	reason := robotExcludedTests["Backup"]["Test Backupstore With Existing Backups"]
+	if !strings.Contains(reason, "s3://longhorn-test-backupstore") {
+		t.Errorf("Backup exclusion must record why: %q", reason)
+	}
+	for _, s := range coreRobotSuites {
+		args := s.robotArgs()
+		excluded := robotExcludedTests[s.name]
+		for name := range excluded {
+			if !slices.Contains(args, "exclude_tests.ExcludeTests:"+name) {
+				t.Errorf("%s args %v do not exclude %q", s.name, args, name)
+			}
+		}
+		if len(excluded) == 0 && slices.Contains(args, "--prerunmodifier") {
+			t.Errorf("%s excludes tests without a recorded reason: %v", s.name, args)
+		}
+		for _, tag := range robotDestructiveTags {
+			if !slices.Contains(args, tag) {
+				t.Errorf("%s args %v lack destructive-tag exclusion %s", s.name, args, tag)
+			}
+		}
+	}
+}

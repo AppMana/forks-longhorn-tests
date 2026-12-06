@@ -778,6 +778,9 @@ cp /mnt/qualification/linux-*.tar /var/lib/k0s/images/
 `, ln, LinuxStateDiskName, LinuxDataDiskName, LinuxExtraDiskName,
 				LinuxStateDiskName, LinuxDataDiskName, LinuxExtraDiskName,
 				nodeIP, ServiceCIDR, ln)
+			if slices.Contains(LinuxWorkerNames, ln) {
+				script += linuxV2DataEngineHostScript
+			}
 
 			for attempt := 0; attempt < 40; attempt++ {
 				r := h.execRaw(ln, 30*time.Second, "sh", "-ec", "test -b /dev/disk/by-label/LCQUAL && test -b /dev/disk/by-label/LCLH")
@@ -1072,7 +1075,7 @@ done
 				return
 			}
 			h.run(wn, 30*time.Second, h.psArgs(fmt.Sprintf(`Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, time.Now().UTC().Format(time.RFC3339)))...)
-			r := h.execRaw(wn, 2*time.Minute, `C:\LabQualification\k0s.exe`, "install", "worker", "--token-file", `C:\LabQualification\token`, "--kubelet-extra-args", "--node-ip="+winIP+" --hostname-override="+wn, "--cri-socket=remote:npipe:////./pipe/containerd-containerd")
+			r := h.execRaw(wn, 2*time.Minute, windowsWorkerInstallArgs(wn, winIP)...)
 			if r.GetExitCode() != 0 {
 				winJoinErrs <- fmt.Errorf("%s k0s install worker: %s\n%s", wn, r.GetStdout(), r.GetStderr())
 				return
@@ -1486,6 +1489,8 @@ spec:
       value: "http://backing-image-svc.default.svc/parrot.raw"
     - name: ARCH
       value: "amd64"
+    - name: BLOCK_DEV_PATH
+      value: "/dev/disk/by-id/virtio-lc-`+LinuxBlockDiskName+`"
     volumeMounts:
     - name: e2e
       mountPath: /e2e
@@ -1563,3 +1568,35 @@ if ($null -eq $rule) {
 }
 `, nameServer)
 }
+
+// windowsWorkerInstallArgs joins a Windows worker. Windows has no Longhorn V2
+// data engine, so the kubelet registers the node with the upstream opt-out
+// label; Longhorn then skips it when checking V2 hugepage capacity.
+func windowsWorkerInstallArgs(node, nodeIP string) []string {
+	return []string{`C:\LabQualification\k0s.exe`, "install", "worker", "--token-file", `C:\LabQualification\token`, "--kubelet-extra-args", "--node-ip=" + nodeIP + " --hostname-override=" + node + " --node-labels=node.longhorn.io/disable-v2-data-engine=true", "--cri-socket=remote:npipe:////./pipe/containerd-containerd"}
+}
+
+// linuxV2DataEngineHostScript provides Longhorn's V2 data engine requirements
+// on a Linux worker before kubelet first starts, so the node registers with
+// hugepages-2Mi capacity: 2 GiB of 2 MiB hugepages and the vfio_pci,
+// uio_pci_generic and nvme_tcp modules. The Ubuntu cloud kernel ships
+// uio_pci_generic and nvme_tcp in linux-modules-extra, staged on the media
+// for exactly the VM's kernel release.
+const linuxV2DataEngineHostScript = `
+test "$(uname -r)" = "` + LinuxVMKernelRelease + `"
+dpkg -i /mnt/longhorn/kernel-debs/linux-modules-extra-` + LinuxVMKernelRelease + `_*.deb
+cat >/etc/modules-load.d/longhorn-v2.conf <<'MODULES'
+vfio_pci
+uio_pci_generic
+nvme_tcp
+MODULES
+modprobe vfio_pci
+modprobe uio_pci_generic
+modprobe nvme_tcp
+cat >/etc/sysctl.d/90-longhorn-v2-hugepages.conf <<'SYSCTL'
+vm.nr_hugepages = 1024
+SYSCTL
+sysctl -w vm.nr_hugepages=1024
+grep -q '^HugePages_Total: *1024$' /proc/meminfo
+test -b /dev/disk/by-id/virtio-lc-` + LinuxBlockDiskName + `
+`
