@@ -95,6 +95,10 @@ Validate snapshot ${snapshot_id} is in volume ${volume_id} snapshot list
     ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
     is_existing    ${volume_name}    ${snapshot_id}
 
+Log volume ${volume_id} replica image sizes
+    ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
+    log_replica_image_file_sizes    ${volume_name}
+
 Volume ${volume_id} snapshot ${snapshot_id} size should be greater than ${size}
     ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
     snapshot_size_should_be_greater_than    ${volume_name}    ${snapshot_id}    ${size}

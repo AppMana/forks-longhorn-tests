@@ -39,3 +39,6 @@ class Replica(Base):
 
     def wait_for_replica_file_size(self, volume_name, expected_size):
         return self.replica.wait_for_replica_file_size(volume_name, expected_size)
+
+    def log_image_file_sizes(self, volume_name):
+        return self.replica.log_image_file_sizes(volume_name)

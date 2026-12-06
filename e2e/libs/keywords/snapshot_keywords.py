@@ -1,3 +1,4 @@
+from replica import Replica
 from snapshot import Snapshot
 
 from utility.utility import logging
@@ -110,6 +111,7 @@ class snapshot_keywords:
             if int(snap.size) > size:
                 return
             time.sleep(self.retry_interval)
+        self._log_replica_image_file_sizes(volume_name)
         assert False, f"Volume {volume_name} snapshot {snapshot_id} size {snap.size} should be greater than {size}"
 
     def snapshot_size_should_be_less_than(self, volume_name, snapshot_id, size):
@@ -120,6 +122,7 @@ class snapshot_keywords:
             if int(snap.size) < size:
                 return
             time.sleep(self.retry_interval)
+        self._log_replica_image_file_sizes(volume_name)
         assert False, f"Volume {volume_name} snapshot {snapshot_id} size {snap.size} should be less than {size}"
 
     def volume_head_size_should_be_greater_than(self, volume_name, size):
@@ -130,6 +133,7 @@ class snapshot_keywords:
             if int(volume_head.size) > size:
                 return
             time.sleep(self.retry_interval)
+        self._log_replica_image_file_sizes(volume_name)
         assert False, f"Volume {volume_name} head size {volume_head.size} should be greater than {size}"
 
     def volume_head_size_should_be_less_than(self, volume_name, size):
@@ -140,6 +144,7 @@ class snapshot_keywords:
             if int(volume_head.size) < size:
                 return
             time.sleep(self.retry_interval)
+        self._log_replica_image_file_sizes(volume_name)
         assert False, f"Volume {volume_name} head size {volume_head.size} should be less than {size}"
 
     def wait_for_snapshot_ready(self, volume_name, snapshot_id):
@@ -181,3 +186,14 @@ class snapshot_keywords:
             time.sleep(self.retry_interval)
         assert False, (f"Timed out waiting for volume {volume_name} to have {count} "
                        f"system-generated snapshots; got {len(system_snapshots)}")
+
+    def log_replica_image_file_sizes(self, volume_name):
+        Replica().log_image_file_sizes(volume_name)
+
+    def _log_replica_image_file_sizes(self, volume_name):
+        # The volume's snapshot sizes come from one replica; record every
+        # replica's files so a size failure shows which replica disagrees.
+        try:
+            Replica().log_image_file_sizes(volume_name)
+        except Exception as e:
+            logging(f"Collecting volume {volume_name} replica image sizes failed: {e}")

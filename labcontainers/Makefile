@@ -18,7 +18,7 @@ export GOWORK := off
 
 test-contracts:
 	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems|WindowsGoToolchainRecord)$$' .
-	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest keywords.test_node_scheduling_topology keywords.test_topology_keywords workload.test_workload_checksum
+	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest keywords.test_node_scheduling_topology keywords.test_snapshot_size_diagnostics keywords.test_topology_keywords workload.test_workload_checksum
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"

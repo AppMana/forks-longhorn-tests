@@ -90,6 +90,7 @@ Test Allow Snapshots Removal During Trim
     And Write 256 MB data to file file5 in pod 0
 
     When Run commands in pod 0    commands=rm /data/file0 /data/file2 /data/file3 /data/file4 /data/file5 && sync
+    And Log volume 0 replica image sizes
     # There are some extra metadata
     # so the size would be greater than 256Mi
     Then Volume 0 snapshot 0 size should be greater than 256Mi
@@ -99,6 +100,7 @@ Test Allow Snapshots Removal During Trim
     And Volume 0 volume head size should be greater than 256Mi
 
     When Trim volume 0
+    And Log volume 0 replica image sizes
     Then Validate snapshot 2 is marked as removed in volume 0 snapshot list
     And Validate snapshot 3 is marked as removed in volume 0 snapshot list
     And Validate snapshot 4 is marked as removed in volume 0 snapshot list

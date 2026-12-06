@@ -101,6 +101,27 @@ class CRD(Base):
             assert str(replica["spec"][setting_name]) == value, \
             f"Expected volume {volume_name} replica setting {setting_name} is {value}, but it's {str(replica['spec'][setting_name])}"
 
+    def log_image_file_sizes(self, volume_name):
+        """Log each replica's image files: name, apparent size, allocated bytes."""
+        for replica in self.get(volume_name):
+            name = replica["metadata"]["name"]
+            node_id = replica["spec"]["nodeID"]
+            replica_dir = (
+                replica["spec"]["diskPath"].rstrip("/")
+                + "/replicas/"
+                + replica["spec"]["dataDirectoryName"]
+                + "/"
+            )
+            node_exec = NodeExec(node_id)
+            if node_exec.operating_system != "linux":
+                logging(f"Replica {name} on {node_id}: image sizes are collected on Linux nodes only")
+                continue
+            cmd = (
+                f"cd {replica_dir} && for f in volume-*.img; do "
+                f"stat -c '%n %s %b %B' \"$f\" | awk '{{print $1, $2, $3 * $4}}'; done"
+            )
+            logging(f"Replica {name} on {node_id} images (name apparent allocated):\n{node_exec.issue_cmd(cmd)}")
+
     def wait_for_replica_file_size(self, volume_name, expected_size):
         replicas = self.get(volume_name)
         for replica in replicas:
