@@ -412,7 +412,7 @@ def get_workload_pod_data_checksum(workload_name, file_name, data_directory=None
     actual_checksum = stream(
         api.connect_get_namespaced_pod_exec, pod_name, 'default',
         command=cmd_get_file_checksum, stderr=True, stdin=False, stdout=True,
-        tty=False)
+        tty=False).strip()
     return actual_checksum
 
 def check_workload_pod_data_checksum(expected_checksum, workload_name, file_name, data_directory=None):
@@ -432,7 +432,7 @@ def check_workload_pod_data_checksum(expected_checksum, workload_name, file_name
             actual_checksum = stream(
                 api.connect_get_namespaced_pod_exec, pod_name, 'default',
                 command=cmd_get_file_checksum, stderr=True, stdin=False, stdout=True,
-                tty=False)
+                tty=False).strip()
 
             logging(f"Checked {pod_name} file {file_name} checksum: \
                 Got {file_path} checksum = {actual_checksum} Expected checksum = {expected_checksum}")
