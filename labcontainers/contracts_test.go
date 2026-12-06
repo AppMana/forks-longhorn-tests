@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -632,5 +633,44 @@ func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
 	}
 	if !got["NTFS"] || !got["ReFS"] {
 		t.Errorf("native Windows unit tests must cover NTFS and ReFS, got %v", got)
+	}
+}
+
+func TestWindowsGoToolchainRecord(t *testing.T) {
+	record := func(versions ...string) string {
+		var b strings.Builder
+		for i, name := range windowsGoToolchainBinaries {
+			fmt.Fprintf(&b, "%s %s\r\n", name, versions[i%len(versions)])
+		}
+		return b.String()
+	}
+	version, err := checkWindowsGoToolchain(record("go1.26.6"))
+	if err != nil || version != "go1.26.6" {
+		t.Errorf("checkWindowsGoToolchain(all go1.26.6) = %q, %v", version, err)
+	}
+	for name, content := range map[string]string{
+		"pre-POSIX RemoveAll": record("go1.24.8"),
+		"mixed releases":      record("go1.26.6", "go1.26.0"),
+		"missing binary":      strings.SplitN(record("go1.26.6"), "\n", 2)[1],
+		"unordered version":   record("devel go1.27-abcdef"),
+		"empty":               "",
+	} {
+		if version, err := checkWindowsGoToolchain(content); err == nil {
+			t.Errorf("%s: checkWindowsGoToolchain accepted %q as %s", name, content, version)
+		}
+	}
+	for _, u := range windowsNativeUnitTests {
+		if !slices.Contains(windowsGoToolchainBinaries, u.Binary) {
+			t.Errorf("go-toolchain.txt check does not cover %s", u.Binary)
+		}
+	}
+	media, err := os.ReadFile("package_media.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range windowsGoToolchainBinaries {
+		if !strings.Contains(string(media), `/ "`+name+`",`) {
+			t.Errorf("package_media.py does not record %s in go-toolchain.txt", name)
+		}
 	}
 }

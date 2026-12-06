@@ -81,6 +81,35 @@ def run(cmd, cwd=None, env=None):
     subprocess.run(cmd, cwd=cwd, env=merged_env, check=True)
 
 
+def go_toolchain(repo: Path) -> str:
+    """The Go release a module builds with: its toolchain directive, else its go directive."""
+    directives = {}
+    for line in (repo / "go.mod").read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] in ("go", "toolchain"):
+            directives[fields[0]] = fields[1]
+    if "toolchain" in directives:
+        return directives["toolchain"]
+    return "go" + directives["go"]
+
+
+def record_go_toolchain(binaries, expected: str, out: Path) -> None:
+    """Write each binary's Go release to out; all must be expected.
+
+    sparse-tools' Windows file handling relies on os.RemoveAll deleting with
+    POSIX semantics, which the engine's toolchain provides. The native unit
+    stage reads this file to check that the binaries it tests and the ones the
+    lab runs were built with that release.
+    """
+    lines = []
+    for binary in binaries:
+        version = subprocess.check_output(["go", "version", str(binary)], text=True).rsplit(" ", 1)[1].strip()
+        if version != expected:
+            raise SystemExit(f"{binary.name} was built with {version}, expected {expected}")
+        lines.append(f"{binary.name} {version}\n")
+    out.write_text("".join(lines), encoding="utf-8")
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -211,6 +240,7 @@ def main() -> None:
     parser.add_argument("--output-iso", type=Path, required=True, help="Destination path for longhorn-media.iso")
     parser.add_argument("--builder", default="appmana-csi-security", help="Buildx builder for COPY-only WCOW images")
     parser.add_argument("--cache-dir", type=Path, default=Path("/tmp/lh-media-cache"), help="Persistent download cache")
+    parser.add_argument("--extra-dir", type=Path, help="Files to place under extra\\ on the ISO; no stage runs them")
     args = parser.parse_args()
 
     repos = args.repos_root.resolve()
@@ -267,10 +297,11 @@ def main() -> None:
             cwd=eng_repo,
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
+        engine_toolchain = go_toolchain(eng_repo)
         run(
             ["go", "test", "-c", "-o", str(stage / "sparse_windows.test.exe"), "./sparse"],
             cwd=sparse_repo,
-            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
 
         for suffix, commit_id in (("a", "lab1130a0001"), ("b", "lab1130b0002")):
@@ -297,6 +328,20 @@ def main() -> None:
             cwd=im_repo,
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
+
+        record_go_toolchain(
+            [
+                stage / "sparse_windows.test.exe",
+                stage / "replica_windows.test.exe",
+                bins / "longhorn-a.exe",
+                bins / "longhorn-b.exe",
+                bins / "longhorn-instance-manager.exe",
+            ],
+            engine_toolchain,
+            stage / "go-toolchain.txt",
+        )
+        if args.extra_dir:
+            shutil.copytree(args.extra_dir, stage / "extra")
 
         run(
             ["go", "build", "-trimpath", "-o", str(bins / "csi-proxy.exe"), "./cmd/csi-proxy"],

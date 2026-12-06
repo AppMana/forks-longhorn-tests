@@ -3,9 +3,71 @@ package labcontainers
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
+
+// windowsGoToolchainBinaries are the Windows binaries package_media.py
+// records in go-toolchain.txt: the native unit tests and the engine and
+// instance-manager executables the lab runs.
+var windowsGoToolchainBinaries = []string{
+	"sparse_windows.test.exe",
+	"replica_windows.test.exe",
+	"longhorn-a.exe",
+	"longhorn-b.exe",
+	"longhorn-instance-manager.exe",
+}
+
+// windowsPOSIXRemoveAllMinor is the first Go 1.x release whose os.RemoveAll
+// deletes with POSIX semantics on Windows. The replica removes and reuses
+// names of images it still holds open; sparse-tools grants FILE_SHARE_DELETE
+// for that, and older toolchains' RemoveAll leaves the name in place.
+const windowsPOSIXRemoveAllMinor = 25
+
+// checkWindowsGoToolchain validates go-toolchain.txt and returns the release
+// every recorded binary was built with.
+func checkWindowsGoToolchain(content string) (string, error) {
+	recorded := map[string]string{}
+	for _, line := range strings.Split(strings.ReplaceAll(content, "\r", ""), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return "", fmt.Errorf("go-toolchain.txt line %q is not \"<binary> <go release>\"", line)
+		}
+		recorded[fields[0]] = fields[1]
+	}
+	version := ""
+	for _, name := range windowsGoToolchainBinaries {
+		got, ok := recorded[name]
+		if !ok {
+			return "", fmt.Errorf("go-toolchain.txt does not record %s", name)
+		}
+		if version == "" {
+			version = got
+		} else if got != version {
+			return "", fmt.Errorf("%s was built with %s but %s with %s", name, got, windowsGoToolchainBinaries[0], version)
+		}
+	}
+	m := goReleaseVersion.FindStringSubmatch(version)
+	if m == nil {
+		return "", fmt.Errorf("%q is not a Go 1.x release version", version)
+	}
+	minor, err := strconv.Atoi(m[1])
+	if err != nil {
+		return "", err
+	}
+	if minor < windowsPOSIXRemoveAllMinor {
+		return "", fmt.Errorf("binaries were built with %s; os.RemoveAll deletes with POSIX semantics on Windows only from go1.%d", version, windowsPOSIXRemoveAllMinor)
+	}
+	return version, nil
+}
+
+var goReleaseVersion = regexp.MustCompile(`^go1\.(\d+)(?:\.\d+|rc\d+)?$`)
 
 // windowsNativeUnitTests are Go test binaries cross-compiled onto the media
 // ISO. They exercise file semantics that only Windows enforces, such as
@@ -55,6 +117,20 @@ func TestMixedClusterWindowsNativeUnitTests(t *testing.T) {
 		t.Skip("set LABCONTAINERS_RUN_WINDOWS_UNIT=1 to run the native Windows unit tests")
 	}
 	_, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
+
+	t.Run("GoToolchain", func(t *testing.T) {
+		h := h.forT(t)
+		r := h.execRaw(MultiNodeWindowsNames[0], 2*time.Minute, h.psArgs(`$ErrorActionPreference = 'Stop'
+Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolchain.txt')`)...)
+		if r.GetExitCode() != 0 {
+			t.Fatalf("reading go-toolchain.txt failed with exit %d: %s", r.GetExitCode(), r.GetStderr())
+		}
+		version, err := checkWindowsGoToolchain(string(r.GetStdout()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("engine, instance-manager and native unit test binaries built with %s:\n%s", version, r.GetStdout())
+	})
 
 	for _, u := range windowsNativeUnitTests {
 		for _, v := range windowsNativeUnitVolumes {
