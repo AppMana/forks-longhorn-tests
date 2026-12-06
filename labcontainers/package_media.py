@@ -216,6 +216,7 @@ def main() -> None:
     repos = args.repos_root.resolve()
     mgr_repo = repos / "forks-longhorn-manager"
     eng_repo = repos / "forks-longhorn-engine"
+    sparse_repo = repos / "forks-sparse-tools"
     im_repo = repos / "forks-longhorn-instance-manager"
     csip_repo = repos / "forks-csi-proxy"
     lh_repo = repos / "forks-longhorn"
@@ -259,6 +260,16 @@ def main() -> None:
         run(
             ["go", "test", "-mod=vendor", "-c", "-o", str(stage / "app_windows.test.exe"), "./app"],
             cwd=mgr_repo,
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
+        )
+        run(
+            ["go", "test", "-mod=vendor", "-c", "-o", str(stage / "replica_windows.test.exe"), "./pkg/replica"],
+            cwd=eng_repo,
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
+        )
+        run(
+            ["go", "test", "-c", "-o", str(stage / "sparse_windows.test.exe"), "./sparse"],
+            cwd=sparse_repo,
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
 

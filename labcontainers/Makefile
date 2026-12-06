@@ -13,10 +13,10 @@ LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
 
 export GOWORK := off
 
-.PHONY: exec test-contracts media provision test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
+.PHONY: exec test-contracts media provision test-windows-unit test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems)$$' .
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
@@ -33,6 +33,11 @@ provision:
 	LABCONTAINERS_LONGHORN_MEDIA="$(LABCONTAINERS_LONGHORN_MEDIA)" \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 90m -run '^TestProvisionMultiNodeMixedCluster$$' .
+
+test-windows-unit:
+	LABCONTAINERS_RUN_WINDOWS_UNIT=1 \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 75m -run '^TestMixedClusterWindowsNativeUnitTests$$' .
 
 test-robot:
 	LABCONTAINERS_RUN_ROBOT=1 \
@@ -68,7 +73,7 @@ clean-session:
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 10m -run '^TestCleanupMultiNodeMixedCluster$$' .
 
-qualify-all: test-contracts provision test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade
+qualify-all: test-contracts provision test-windows-unit test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade
 
 exec:
 	@LABCONTAINERS_EXEC_NODE="$(NODE)" LABCONTAINERS_EXEC_CMD="$(CMD)" \

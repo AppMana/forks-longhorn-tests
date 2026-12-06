@@ -600,3 +600,37 @@ func TestRustFSBackupstoreEndpointResolvesOnWindowsNodes(t *testing.T) {
 		t.Fatalf("expected the default and longhorn-system rustfs secrets, got %d", secrets)
 	}
 }
+
+// TestWindowsNativeUnitTestsRunOnBothFilesystems keeps the native Windows unit
+// stage in qualify-all, running every binary on NTFS and on ReFS.
+func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
+	mk, err := os.ReadFile("Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(mk), "qualify-all: test-contracts provision test-windows-unit ") {
+		t.Errorf("qualify-all must run test-windows-unit right after provision")
+	}
+	media, err := os.ReadFile("package_media.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range windowsNativeUnitTests {
+		if !strings.Contains(string(media), `stage / "`+u.Binary+`"`) {
+			t.Errorf("package_media.py does not build %s", u.Binary)
+		}
+		for _, v := range windowsNativeUnitVolumes {
+			script := windowsNativeUnitScript(u.Binary, u.Args, v.Dir)
+			if !strings.Contains(script, "$env:TMP = '"+v.Dir+"'") || !strings.Contains(script, `& C:\LabQualification\`+u.Binary+" "+u.Args) {
+				t.Errorf("%s on %s does not run with its temporary files there:\n%s", u.Binary, v.Name, script)
+			}
+		}
+	}
+	got := map[string]bool{}
+	for _, v := range windowsNativeUnitVolumes {
+		got[v.Name] = true
+	}
+	if !got["NTFS"] || !got["ReFS"] {
+		t.Errorf("native Windows unit tests must cover NTFS and ReFS, got %v", got)
+	}
+}
