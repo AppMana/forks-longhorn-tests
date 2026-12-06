@@ -1437,6 +1437,24 @@ func TestExecOnKeptNode(t *testing.T) {
 	}
 }
 
+// TestPutOnKeptNode copies a local file onto a node of the kept session:
+// LABCONTAINERS_PUT_NODE, LABCONTAINERS_PUT_SRC (local path) and
+// LABCONTAINERS_PUT_DST (path on the node).
+func TestPutOnKeptNode(t *testing.T) {
+	node := os.Getenv("LABCONTAINERS_PUT_NODE")
+	if node == "" {
+		t.Skip("set LABCONTAINERS_PUT_NODE, LABCONTAINERS_PUT_SRC and LABCONTAINERS_PUT_DST")
+	}
+	data, err := os.ReadFile(os.Getenv("LABCONTAINERS_PUT_SRC"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, _, h, _ := attachSavedMultiNodeSession(t, 10*time.Minute)
+	if err := h.lab.Node(node).Put(ctx, os.Getenv("LABCONTAINERS_PUT_DST"), 0755, data); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // helmExtractScript copies helm out of the e2e runner image. ctr looks images
 // up by the exact stored name, which is the normalized docker.io form.
 func helmExtractScript(image string) string {

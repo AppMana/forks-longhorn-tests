@@ -602,9 +602,9 @@ func TestRustFSBackupstoreEndpointResolvesOnWindowsNodes(t *testing.T) {
 	}
 }
 
-// TestWindowsNativeUnitTestsRunOnBothFilesystems keeps the native Windows unit
+// TestWindowsNativeUnitTestsRunOnEachFilesystem keeps the native Windows unit
 // stage in qualify-all, running every binary on NTFS and on ReFS.
-func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
+func TestWindowsNativeUnitTestsRunOnEachFilesystem(t *testing.T) {
 	mk, err := os.ReadFile("Makefile")
 	if err != nil {
 		t.Fatal(err)
@@ -621,7 +621,29 @@ func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
 			t.Errorf("package_media.py does not build %s", u.Binary)
 		}
 		for _, v := range windowsNativeUnitVolumes {
-			checkWindowsNativeUnitScript(t, u.Binary, u.Binary, u.Args, v.Dir)
+			args, ok := u.Args[v.Name]
+			if !ok {
+				t.Errorf("%s has no arguments for %s", u.Name, v.Name)
+			}
+			checkWindowsNativeUnitScript(t, u.Binary, u.Binary, args, v.Dir)
+		}
+	}
+	// NTFS reports sparse allocation in 64 KiB units, so replicas refuse it:
+	// the replica suite runs on ReFS, and on NTFS only the refusal and tests
+	// that construct no replica run.
+	for _, u := range windowsNativeUnitTests {
+		if u.Name != "EngineReplica" {
+			continue
+		}
+		if refs64k := strings.Join(u.Args["ReFS64K"], " "); refs64k != strings.Join(u.Args["NTFS"], " ") {
+			t.Errorf("EngineReplica on ReFS with 64 KiB clusters must run the NTFS refusal set, got %q", refs64k)
+		}
+		ntfs := strings.Join(u.Args["NTFS"], " ")
+		if !strings.Contains(ntfs, "-test.run ^(TestNewChecksAllocationGranularity|") || strings.Contains(ntfs, "-check.") {
+			t.Errorf("EngineReplica on NTFS must run the allocation refusal and no replica suite, got %q", ntfs)
+		}
+		if refs := strings.Join(u.Args["ReFS"], " "); refs != "-test.v -check.v" {
+			t.Errorf("EngineReplica on ReFS must run the whole package, got %q", refs)
 		}
 	}
 	for _, r := range windowsNativeUnitRedBaselines {
@@ -648,8 +670,14 @@ func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
 	for _, v := range windowsNativeUnitVolumes {
 		got[v.Name] = true
 	}
-	if !got["NTFS"] || !got["ReFS"] {
-		t.Errorf("native Windows unit tests must cover NTFS and ReFS, got %v", got)
+	if !got["NTFS"] || !got["ReFS"] || !got["ReFS64K"] {
+		t.Errorf("native Windows unit tests must cover NTFS, ReFS and ReFS with 64 KiB clusters, got %v", got)
+	}
+	volumes := windowsNativeUnitVolumesScript()
+	for _, want := range []string{"-FileSystem ReFS -AllocationUnitSize 65536", "AllocationUnitSize -ne 65536", `C:\LabQualification\refs64k\`, "Mount-DiskImage"} {
+		if !strings.Contains(volumes, want) {
+			t.Errorf("native unit volume script lacks %q", want)
+		}
 	}
 }
 
@@ -872,7 +900,8 @@ func TestRobotSuiteDeadlinesAndExclusions(t *testing.T) {
 // returns C:\Windows\SystemTemp to SYSTEM whatever TMP says, so a test binary
 // run by the SYSTEM exec channel never touches the volume under test. The
 // script must run it as a local user with TMP and TEMP on dir, check that the
-// user's temp path is dir, and pass every flag quoted.
+// user's temp path is dir, and pass every flag double-quoted so cmd.exe does
+// not read ^ or | in a -test.run pattern.
 func checkWindowsNativeUnitScript(t *testing.T, src, binary string, args []string, dir string) {
 	t.Helper()
 	script := windowsNativeUnitScript(src, binary, args, dir)
@@ -882,7 +911,7 @@ func checkWindowsNativeUnitScript(t *testing.T, src, binary string, args []strin
 		"set \"TEMP=" + dir + "\"",
 		"[IO.Path]::GetTempPath()",
 		"Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password",
-		"C:\\LabQualification\\" + binary + " " + strings.Join(args, " ") + " >",
+		"C:\\LabQualification\\" + binary + " \"" + strings.Join(args, "\" \"") + "\" >",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("%s on %s: script lacks %q:\n%s", binary, dir, want, script)
@@ -890,5 +919,29 @@ func checkWindowsNativeUnitScript(t *testing.T, src, binary string, args []strin
 	}
 	if strings.Contains(script, "& C:\\LabQualification\\"+binary) {
 		t.Errorf("%s on %s runs the test binary as SYSTEM, whose temp directory is always C:\\Windows\\SystemTemp:\n%s", binary, dir, script)
+	}
+}
+
+// Longhorn replica disks on Windows need ReFS with 4 KiB clusters, the only
+// layout that reports sparse allocation per 4 KiB block. The Windows default
+// data path is C:\var\lib\longhorn, so the lab mounts its ReFS volume there.
+func TestWindowsReplicaDiskIsReFSWith4KiBClustersAtTheDataPath(t *testing.T) {
+	script := windowsReplicaDiskScript()
+	for _, want := range []string{
+		"'lc-" + WindowsReFSDisk + "'",
+		"throw",
+		"-FileSystem ReFS",
+		"-AllocationUnitSize 4096",
+		"AllocationUnitSize -ne 4096",
+		"Add-PartitionAccessPath",
+		`'C:\var\lib\longhorn\'`,
+		`'R:\longhorn'`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("Windows replica disk script lacks %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "PartitionStyle -eq 'RAW' -and $_.Size") {
+		t.Errorf("Windows replica disk script falls back to any raw disk:\n%s", script)
 	}
 }

@@ -3,6 +3,7 @@ package labcontainers
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -75,20 +76,34 @@ var goReleaseVersion = regexp.MustCompile(`^go1\.(\d+)(?:\.\d+|rc\d+)?$`)
 var windowsNativeUnitTests = []struct {
 	Name   string
 	Binary string
-	Args   []string
+	// Args holds the test binary's arguments per windowsNativeUnitVolumes name.
+	Args map[string][]string
 }{
-	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
-	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
+	{"SparseTools", "sparse_windows.test.exe", map[string][]string{
+		"NTFS":    {"-test.v"},
+		"ReFS":    {"-test.v"},
+		"ReFS64K": {"-test.v"},
+	}},
+	// Replicas refuse volumes that report sparse allocation in 64 KiB units:
+	// there only the refusal and the tests that construct no replica run.
+	{"EngineReplica", "replica_windows.test.exe", map[string][]string{
+		"NTFS":    windowsReplicaRefusalArgs,
+		"ReFS":    {"-test.v", "-check.v"},
+		"ReFS64K": windowsReplicaRefusalArgs,
+	}},
 }
 
-// windowsNativeUnitVolumes are the filesystems Windows replicas use: NTFS on
-// C: and the ReFS volume on R:.
+var windowsReplicaRefusalArgs = []string{"-test.v", "-test.run", "^(TestNewChecksAllocationGranularity|TestGoVersionAtLeast|TestBuiltWithPOSIXRemoveAll|TestRemoveNameThenLinkOverOpenImage)$"}
+
+// windowsNativeUnitVolumes are NTFS on C: and ReFS with 64 KiB clusters,
+// which replicas refuse, and the ReFS replica volume (4 KiB clusters) on R:.
 var windowsNativeUnitVolumes = []struct {
 	Name string
 	Dir  string
 }{
 	{"NTFS", `C:\LabQualification\unit-tmp`},
 	{"ReFS", `R:\longhorn\unit-tmp`},
+	{"ReFS64K", `C:\LabQualification\refs64k\unit-tmp`},
 }
 
 // windowsNativeUnitRedBaselines are pre-fix builds placed under extra\ on the
@@ -103,8 +118,8 @@ var windowsNativeUnitRedBaselines = []struct {
 	{`extra\replica_windows_base.test.exe`, "replica_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRemoveAllThenLinkOverOpenImage"}},
 }
 
-// windowsNativeUnitScript copies a test binary from src on the media ISO and
-// runs it with its temporary files on dir. Go's os.TempDir calls
+// windowsNativeUnitScript copies a test binary from src on the media ISO (an
+// empty src runs C:\LabQualification\<binary> as already placed) and runs it with its temporary files on dir. Go's os.TempDir calls
 // GetTempPath2, which gives SYSTEM C:\Windows\SystemTemp whatever TMP says,
 // so the binary runs as a local user from a scheduled task whose wrapper
 // points TMP and TEMP at dir. The wrapper records the user's temp path, and
@@ -114,7 +129,7 @@ func windowsNativeUnitScript(src, binary string, args []string, dir string) stri
 $ErrorActionPreference = 'Stop'
 $lh = (Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\'
 New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
-Copy-Item ($lh + '%[1]s') C:\LabQualification\%[2]s -Force
+if ('%[1]s' -ne '') { Copy-Item ($lh + '%[1]s') C:\LabQualification\%[2]s -Force }
 Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force '%[4]s' | Out-Null
 $user = 'lcunit'
@@ -164,7 +179,7 @@ Get-Content "$base.out"
 $rc = [int](Get-Content -Raw "$base.rc").Trim()
 Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
 exit $rc
-`, src, binary, strings.Join(args, " "), dir)
+`, src, binary, cmdQuotedArgs(args), dir)
 }
 
 func TestMixedClusterWindowsNativeUnitTests(t *testing.T) {
@@ -187,11 +202,12 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 		t.Logf("engine, instance-manager and native unit test binaries built with %s:\n%s", version, r.GetStdout())
 	})
 
+	prepareWindowsNativeUnitVolumes(t, h)
 	for _, u := range windowsNativeUnitTests {
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(u.Name+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
-				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args, v.Dir))...)
+				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args[v.Name], v.Dir))...)
 				t.Logf("%s on %s output:\n%s\n%s", u.Binary, v.Dir, r.GetStdout(), r.GetStderr())
 				if r.GetExitCode() != 0 {
 					t.Fatalf("%s on %s failed with exit %d", u.Binary, v.Dir, r.GetExitCode())
@@ -202,13 +218,14 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 }
 
 // TestMixedClusterWindowsNativeUnitRedBaseline runs the pre-fix builds from
-// extra\ on both filesystems and requires them to fail in the named tests,
+// extra\ on every filesystem and requires them to fail in the named tests,
 // so the green stage is known to exercise the defect it guards.
 func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_WINDOWS_UNIT_RED") != "1" {
 		t.Skip("set LABCONTAINERS_RUN_WINDOWS_UNIT_RED=1 to run the pre-fix native Windows unit tests")
 	}
 	_, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
+	prepareWindowsNativeUnitVolumes(t, h)
 	for _, r := range windowsNativeUnitRedBaselines {
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(r.Binary+"/"+v.Name, func(t *testing.T) {
@@ -229,5 +246,88 @@ func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestNativeUnitOnKeptNode copies a locally built Windows test binary onto
+// windows-1 and runs it like the native unit stage on NTFS and ReFS:
+// LABCONTAINERS_UNIT_BINARY (local path), LABCONTAINERS_UNIT_ARGS.
+func TestNativeUnitOnKeptNode(t *testing.T) {
+	local := os.Getenv("LABCONTAINERS_UNIT_BINARY")
+	if local == "" {
+		t.Skip("set LABCONTAINERS_UNIT_BINARY")
+	}
+	data, err := os.ReadFile(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Base(local)
+	ctx, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
+	if err := h.lab.Node(MultiNodeWindowsNames[0]).Put(ctx, `C:\LabQualification\`+binary, 0755, data); err != nil {
+		t.Fatal(err)
+	}
+	prepareWindowsNativeUnitVolumes(t, h)
+	for _, v := range windowsNativeUnitVolumes {
+		t.Run(v.Name, func(t *testing.T) {
+			h := h.forT(t)
+			r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript("", binary, strings.Fields(os.Getenv("LABCONTAINERS_UNIT_ARGS")), v.Dir))...)
+			t.Logf("%s on %s exited %d:\n%s\n%s", binary, v.Dir, r.GetExitCode(), r.GetStdout(), r.GetStderr())
+			if r.GetExitCode() != 0 {
+				t.Fatalf("%s on %s failed with exit %d", binary, v.Dir, r.GetExitCode())
+			}
+		})
+	}
+}
+
+// cmdQuotedArgs double-quotes each argument for the cmd.exe wrapper, which
+// otherwise reads ^ and | in a -test.run pattern.
+func cmdQuotedArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, a := range args {
+		quoted[i] = `"` + a + `"`
+	}
+	return strings.Join(quoted, " ")
+}
+
+// windowsNativeUnitVolumesScript prepares the native unit volumes beyond C:
+// and R:. ReFS with 64 KiB clusters reports sparse allocation in 64 KiB units
+// like NTFS, so replicas refuse it as well.
+func windowsNativeUnitVolumesScript() string {
+	return `$ErrorActionPreference = 'Stop'
+$vhd = 'C:\LabQualification\refs64k.vhdx'
+$mount = 'C:\LabQualification\refs64k\'
+if (-not (Test-Path $vhd)) {
+  "create vdisk file=$vhd maximum=4096 type=expandable" | Out-File -Encoding ascii C:\LabQualification\refs64k-diskpart.txt
+  diskpart /s C:\LabQualification\refs64k-diskpart.txt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "diskpart failed to create $vhd" }
+}
+$image = Get-DiskImage -ImagePath $vhd
+if (-not $image.Attached) {
+  Mount-DiskImage -ImagePath $vhd -NoDriveLetter | Out-Null
+  $image = Get-DiskImage -ImagePath $vhd
+}
+$disk = Get-Disk -Number $image.Number
+if ($disk.PartitionStyle -eq 'RAW') {
+  Initialize-Disk -Number $disk.Number -PartitionStyle GPT
+  $new = New-Partition -DiskNumber $disk.Number -UseMaximumSize
+  Format-Volume -Partition $new -FileSystem ReFS -AllocationUnitSize 65536 -NewFileSystemLabel 'LHREFS64K' -Confirm:$false | Out-Null
+}
+$part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -eq 'Basic'
+if ($part.AccessPaths -notcontains $mount) {
+  New-Item -ItemType Directory -Force $mount | Out-Null
+  Add-PartitionAccessPath -DiskNumber $part.DiskNumber -PartitionNumber $part.PartitionNumber -AccessPath $mount
+}
+$volume = Get-Volume -Partition $part
+if ($volume.FileSystem -ne 'ReFS' -or $volume.AllocationUnitSize -ne 65536) {
+  throw "$mount is $($volume.FileSystem) with $($volume.AllocationUnitSize)-byte clusters, not ReFS with 64 KiB clusters"
+}
+`
+}
+
+func prepareWindowsNativeUnitVolumes(t *testing.T, h *labExecHelper) {
+	t.Helper()
+	r := h.execRaw(MultiNodeWindowsNames[0], 5*time.Minute, h.psArgs(windowsNativeUnitVolumesScript())...)
+	if r.GetExitCode() != 0 {
+		t.Fatalf("preparing the native unit volumes failed with exit %d: %s\n%s", r.GetExitCode(), r.GetStdout(), r.GetStderr())
 	}
 }
