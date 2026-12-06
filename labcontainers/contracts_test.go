@@ -674,3 +674,21 @@ func TestWindowsGoToolchainRecord(t *testing.T) {
 		}
 	}
 }
+
+func TestHostControlServerStartsSupervised(t *testing.T) {
+	script := hostControlStartScript
+	for _, selfMatching := range []string{"pgrep -f lc-hostctl", "pkill -f lc-hostctl", "nohup "} {
+		if strings.Contains(script, selfMatching) {
+			t.Errorf("host control start script uses %q; pgrep -f matches the sh -ec running this script, so the server was never started", selfMatching)
+		}
+	}
+	for _, want := range []string{
+		"systemd-run --unit=lc-hostctl-httpd --property=Restart=always /usr/bin/python3 /usr/local/bin/lc-hostctl-httpd.py",
+		"systemctl is-active --quiet lc-hostctl-httpd.service",
+		`socket.create_connection(("127.0.0.1", 19555), 1)`,
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("host control start script lacks %q:\n%s", want, script)
+		}
+	}
+}

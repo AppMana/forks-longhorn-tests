@@ -353,8 +353,9 @@ done
 // startHostControlPoller bridges inside-VM Labcontainers Host provider requests
 // (/run/lc-hostctl/req-*.json on linux-1) to QGA/Labcontainers VM lifecycle ops
 // without opening any network escape from the isolated topology.
-func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
-	h.run("linux-1", 30*time.Second, "sh", "-ec", `
+// hostControlStartScript installs and starts the HTTP endpoint Robot's
+// labcontainers host provider calls to power off and reboot VMs.
+const hostControlStartScript = `
 mkdir -p /run/lc-hostctl
 cat >/usr/local/bin/lc-hostctl-httpd.py <<'PY'
 #!/usr/bin/env python3
@@ -393,10 +394,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
 http.server.ThreadingHTTPServer(("0.0.0.0", 19555), Handler).serve_forever()
 PY
 chmod 0755 /usr/local/bin/lc-hostctl-httpd.py
-if ! pgrep -f lc-hostctl-httpd.py >/dev/null 2>&1; then
-  nohup /usr/local/bin/lc-hostctl-httpd.py >/var/log/lc-hostctl-httpd.log 2>&1 &
+systemctl reset-failed lc-hostctl-httpd.service 2>/dev/null || true
+if ! systemctl is-active --quiet lc-hostctl-httpd.service; then
+  systemd-run --unit=lc-hostctl-httpd --property=Restart=always /usr/bin/python3 /usr/local/bin/lc-hostctl-httpd.py
 fi
-`)
+for i in $(seq 1 60); do
+  if python3 -c 'import socket; socket.create_connection(("127.0.0.1", 19555), 1)' 2>/dev/null; then
+    exit 0
+  fi
+  sleep 0.5
+done
+systemctl status --no-pager lc-hostctl-httpd.service >&2 || true
+echo "host control server is not listening on 19555" >&2
+exit 1
+`
+
+func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
+	h.run("linux-1", 30*time.Second, "sh", "-ec", hostControlStartScript)
 
 	pctx, cancel := context.WithCancel(h.ctx)
 	go func() {
