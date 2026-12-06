@@ -621,18 +621,28 @@ func TestWindowsNativeUnitTestsRunOnBothFilesystems(t *testing.T) {
 			t.Errorf("package_media.py does not build %s", u.Binary)
 		}
 		for _, v := range windowsNativeUnitVolumes {
-			script := windowsNativeUnitScript(u.Binary, u.Args, v.Dir)
-			if !strings.Contains(script, "$env:TMP = '"+v.Dir+"'") || !strings.Contains(script, `& C:\LabQualification\`+u.Binary+" ") {
-				t.Errorf("%s on %s does not run with its temporary files there:\n%s", u.Binary, v.Name, script)
-			}
-			// Windows PowerShell splits a bare -test.v into -test and .v when
-			// it calls a native program, so every argument is quoted.
-			for _, a := range u.Args {
-				if !strings.Contains(script, " '"+a+"'") {
-					t.Errorf("%s on %s does not pass %s quoted:\n%s", u.Binary, v.Name, a, script)
-				}
-			}
+			checkWindowsNativeUnitScript(t, u.Binary, u.Binary, u.Args, v.Dir)
 		}
+	}
+	for _, r := range windowsNativeUnitRedBaselines {
+		if len(r.MustFail) == 0 {
+			t.Errorf("red baseline %s names no test that must fail", r.Src)
+		}
+		if !strings.HasPrefix(r.Src, `extra\`) {
+			t.Errorf("red baseline %s must come from extra\\ on the media", r.Src)
+		}
+		for _, v := range windowsNativeUnitVolumes {
+			checkWindowsNativeUnitScript(t, r.Src, r.Binary, r.Args, v.Dir)
+		}
+	}
+	qualifyAll := ""
+	for _, line := range strings.Split(string(mk), "\n") {
+		if strings.HasPrefix(line, "qualify-all:") {
+			qualifyAll = line
+		}
+	}
+	if !strings.Contains(string(mk), "\ntest-windows-unit-red:") || strings.Contains(qualifyAll, "test-windows-unit-red") {
+		t.Errorf("Makefile must offer test-windows-unit-red outside qualify-all")
 	}
 	got := map[string]bool{}
 	for _, v := range windowsNativeUnitVolumes {
@@ -855,5 +865,30 @@ func TestRobotSuiteDeadlinesAndExclusions(t *testing.T) {
 				t.Errorf("%s args %v lack destructive-tag exclusion %s", s.name, args, tag)
 			}
 		}
+	}
+}
+
+// checkWindowsNativeUnitScript: Go's os.TempDir calls GetTempPath2, which
+// returns C:\Windows\SystemTemp to SYSTEM whatever TMP says, so a test binary
+// run by the SYSTEM exec channel never touches the volume under test. The
+// script must run it as a local user with TMP and TEMP on dir, check that the
+// user's temp path is dir, and pass every flag quoted.
+func checkWindowsNativeUnitScript(t *testing.T, src, binary string, args []string, dir string) {
+	t.Helper()
+	script := windowsNativeUnitScript(src, binary, args, dir)
+	for _, want := range []string{
+		"Copy-Item ($lh + '" + src + "') C:\\LabQualification\\" + binary + " -Force",
+		"set \"TMP=" + dir + "\"",
+		"set \"TEMP=" + dir + "\"",
+		"[IO.Path]::GetTempPath()",
+		"Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password",
+		"C:\\LabQualification\\" + binary + " " + strings.Join(args, " ") + " >",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("%s on %s: script lacks %q:\n%s", binary, dir, want, script)
+		}
+	}
+	if strings.Contains(script, "& C:\\LabQualification\\"+binary) {
+		t.Errorf("%s on %s runs the test binary as SYSTEM, whose temp directory is always C:\\Windows\\SystemTemp:\n%s", binary, dir, script)
 	}
 }

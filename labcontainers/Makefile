@@ -14,7 +14,7 @@ LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
 
 export GOWORK := off
 
-.PHONY: exec test-contracts media provision test-windows-unit test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
+.PHONY: exec test-contracts media provision test-windows-unit test-windows-unit-red test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
 	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnBothFilesystems|WindowsGoToolchainRecord|HostControlServerStartsSupervised|LabSizedForUpstreamBackupTiming|LinuxWorkersProvideV2DataEngine|WindowsWorkersOptOutOfV2DataEngine|RobotSuiteDeadlinesAndExclusions)$$' .
@@ -40,6 +40,13 @@ test-windows-unit:
 	LABCONTAINERS_RUN_WINDOWS_UNIT=1 \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 75m -run '^TestMixedClusterWindowsNativeUnitTests$$' .
+
+# Pre-fix builds placed under extra\ by package_media.py --extra-dir; each
+# must fail. Not part of qualify-all.
+test-windows-unit-red:
+	LABCONTAINERS_RUN_WINDOWS_UNIT_RED=1 \
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 75m -run '^TestMixedClusterWindowsNativeUnitRedBaseline$$' .
 
 test-robot:
 	LABCONTAINERS_RUN_ROBOT=1 \

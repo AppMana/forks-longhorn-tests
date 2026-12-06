@@ -91,25 +91,80 @@ var windowsNativeUnitVolumes = []struct {
 	{"ReFS", `R:\longhorn\unit-tmp`},
 }
 
-// windowsNativeUnitScript copies a test binary from the media ISO and runs it
-// with its temporary files on dir.
-func windowsNativeUnitScript(binary string, args []string, dir string) string {
+// windowsNativeUnitRedBaselines are pre-fix builds placed under extra\ on the
+// media. Each must fail, and fail in the named tests, on both filesystems.
+var windowsNativeUnitRedBaselines = []struct {
+	Src      string
+	Binary   string
+	Args     []string
+	MustFail []string
+}{
+	{`extra\sparse_windows_base.test.exe`, "sparse_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileAllowsNameChangesWhileOpen"}},
+	{`extra\replica_windows_base.test.exe`, "replica_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRemoveAllThenLinkOverOpenImage"}},
+}
+
+// windowsNativeUnitScript copies a test binary from src on the media ISO and
+// runs it with its temporary files on dir. Go's os.TempDir calls
+// GetTempPath2, which gives SYSTEM C:\Windows\SystemTemp whatever TMP says,
+// so the binary runs as a local user from a scheduled task whose wrapper
+// points TMP and TEMP at dir. The wrapper records the user's temp path, and
+// the script fails unless it is dir.
+func windowsNativeUnitScript(src, binary string, args []string, dir string) string {
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
 $lh = (Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\'
 New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
-Copy-Item ($lh + '%[1]s') C:\LabQualification\%[1]s -Force
-Remove-Item -Recurse -Force '%[3]s' -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force '%[3]s' | Out-Null
-$env:TMP = '%[3]s'
-$env:TEMP = '%[3]s'
-Push-Location '%[3]s'
-& C:\LabQualification\%[1]s %[2]s
-$rc = $LASTEXITCODE
-Pop-Location
-Remove-Item -Recurse -Force '%[3]s' -ErrorAction SilentlyContinue
+Copy-Item ($lh + '%[1]s') C:\LabQualification\%[2]s -Force
+Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force '%[4]s' | Out-Null
+$user = 'lcunit'
+$password = [guid]::NewGuid().ToString() + 'Aa1!'
+$secure = ConvertTo-SecureString $password -AsPlainText -Force
+if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
+  Set-LocalUser -Name $user -Password $secure
+} else {
+  New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+}
+if (-not (Get-LocalGroupMember -Group Administrators -Member $user -ErrorAction SilentlyContinue)) {
+  Add-LocalGroupMember -Group Administrators -Member $user
+}
+$base = 'C:\LabQualification\%[2]s'
+Remove-Item -Force "$base.out", "$base.rc", "$base.tmp" -ErrorAction SilentlyContinue
+$wrapper = @"
+@echo off
+set "TMP=%[4]s"
+set "TEMP=%[4]s"
+cd /d "%[4]s"
+powershell.exe -NoProfile -NonInteractive -Command "[IO.Path]::GetTempPath()" > "$base.tmp"
+C:\LabQualification\%[2]s %[3]s > "$base.out" 2>&1
+echo %%ERRORLEVEL%% > "$base.rc"
+"@
+[IO.File]::WriteAllText("$base.cmd", $wrapper, [Text.Encoding]::ASCII)
+$task = 'lc-native-unit'
+Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+$action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c ""$base.cmd"""
+Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password -RunLevel Highest | Out-Null
+Start-ScheduledTask -TaskName $task
+$deadline = (Get-Date).AddMinutes(13)
+while (-not (Test-Path "$base.rc")) {
+  if ((Get-Date) -gt $deadline) {
+    Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
+    if (Test-Path "$base.out") { Get-Content "$base.out" }
+    Write-Error 'native unit test did not finish within 13 minutes'
+  }
+  Start-Sleep -Seconds 2
+}
+Start-Sleep -Seconds 1
+Unregister-ScheduledTask -TaskName $task -Confirm:$false
+$tmp = (Get-Content -Raw "$base.tmp").Trim()
+if ($tmp.TrimEnd('\') -ne '%[4]s') { Write-Error "test user's temp path is $tmp, not %[4]s" }
+"temp path of the test user: $tmp"
+Get-Content "$base.out"
+$rc = [int](Get-Content -Raw "$base.rc").Trim()
+Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
 exit $rc
-`, binary, powerShellQuotedArgs(args), dir)
+`, src, binary, strings.Join(args, " "), dir)
 }
 
 func TestMixedClusterWindowsNativeUnitTests(t *testing.T) {
@@ -136,7 +191,7 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(u.Name+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
-				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Args, v.Dir))...)
+				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args, v.Dir))...)
 				t.Logf("%s on %s output:\n%s\n%s", u.Binary, v.Dir, r.GetStdout(), r.GetStderr())
 				if r.GetExitCode() != 0 {
 					t.Fatalf("%s on %s failed with exit %d", u.Binary, v.Dir, r.GetExitCode())
@@ -146,12 +201,33 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 	}
 }
 
-// powerShellQuotedArgs single-quotes each argument for a native call.
-// Windows PowerShell splits a bare -test.v into -test and .v.
-func powerShellQuotedArgs(args []string) string {
-	quoted := make([]string, len(args))
-	for i, a := range args {
-		quoted[i] = "'" + strings.ReplaceAll(a, "'", "''") + "'"
+// TestMixedClusterWindowsNativeUnitRedBaseline runs the pre-fix builds from
+// extra\ on both filesystems and requires them to fail in the named tests,
+// so the green stage is known to exercise the defect it guards.
+func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
+	if os.Getenv("LABCONTAINERS_RUN_WINDOWS_UNIT_RED") != "1" {
+		t.Skip("set LABCONTAINERS_RUN_WINDOWS_UNIT_RED=1 to run the pre-fix native Windows unit tests")
 	}
-	return strings.Join(quoted, " ")
+	_, _, h, _ := attachSavedMultiNodeSession(t, 70*time.Minute)
+	for _, r := range windowsNativeUnitRedBaselines {
+		for _, v := range windowsNativeUnitVolumes {
+			t.Run(r.Binary+"/"+v.Name, func(t *testing.T) {
+				h := h.forT(t)
+				res := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(r.Src, r.Binary, r.Args, v.Dir))...)
+				out := string(res.GetStdout())
+				t.Logf("%s on %s exited %d, output:\n%s\n%s", r.Binary, v.Dir, res.GetExitCode(), out, res.GetStderr())
+				if res.GetExitCode() == 0 {
+					t.Fatalf("pre-fix %s passed on %s", r.Binary, v.Dir)
+				}
+				if !strings.Contains(out, "temp path of the test user: "+v.Dir) {
+					t.Fatalf("pre-fix %s did not run with its temporary files on %s", r.Binary, v.Dir)
+				}
+				for _, want := range r.MustFail {
+					if !strings.Contains(out, want) {
+						t.Errorf("pre-fix %s on %s did not report %q", r.Binary, v.Dir, want)
+					}
+				}
+			})
+		}
+	}
 }
