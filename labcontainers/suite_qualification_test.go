@@ -318,6 +318,7 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 					return
 				}
 				h.t.Logf("%s guest agent silent %s after start %d %s; powering it off and starting it again", vm, windowsAgentBoot, start, when)
+				h.windowsAgentEvidence(vm)
 				if err := h.lab.Node(vm).PowerOff(h.ctx); err != nil {
 					errs <- fmt.Errorf("power off %s: %v", vm, err)
 					return
