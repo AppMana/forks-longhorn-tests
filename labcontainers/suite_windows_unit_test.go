@@ -17,6 +17,7 @@ import (
 var windowsGoToolchainBinaries = []string{
 	"sparse_windows.test.exe",
 	"replica_windows.test.exe",
+	"backupstore_windows.test.exe",
 	"longhorn-a.exe",
 	"longhorn-b.exe",
 	"longhorn-instance-manager.exe",
@@ -80,6 +81,7 @@ var windowsNativeUnitTests = []struct {
 }{
 	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
 	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
+	{"Backupstore", "backupstore_windows.test.exe", []string{"-test.v"}},
 }
 
 // windowsNativeUnitVolumes are the system NTFS volume, which allocates
@@ -106,6 +108,12 @@ var windowsNativeUnitRedBaselines = []struct {
 }{
 	{`extra\sparse_windows_base.test.exe`, "sparse_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileAllowsNameChangesWhileOpen"}},
 	{`extra\replica_windows_base.test.exe`, "replica_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRemoveAllThenLinkOverOpenImage"}},
+	// Before the allocation map: buffered layer handles, the replaced
+	// replica's files held open after Reload, and restore zero blocks
+	// deallocated.
+	{`extra\sparse_windows_map_base.test.exe`, "sparse_windows_map_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestDirectFileBypassesTheCache"}},
+	{`extra\replica_windows_map_base.test.exe`, "replica_windows_map_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestReloadReleasesReplacedReplica"}},
+	{`extra\backupstore_windows_base.test.exe`, "backupstore_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestFillZerosAllocatesTheBlock"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an

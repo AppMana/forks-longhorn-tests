@@ -307,6 +307,11 @@ def main() -> None:
             cwd=sparse_repo,
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
+        run(
+            ["go", "test", "-mod=vendor", "-c", "-o", str(stage / "backupstore_windows.test.exe"), "."],
+            cwd=repos / "forks-backupstore",
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
+        )
 
         for suffix, commit_id in (("a", "lab1130a0001"), ("b", "lab1130b0002")):
             eng_ldflags = f"-X main.Version=v1.13.0 -X main.GitCommit={commit_id}"
@@ -337,6 +342,7 @@ def main() -> None:
             [
                 stage / "sparse_windows.test.exe",
                 stage / "replica_windows.test.exe",
+                stage / "backupstore_windows.test.exe",
                 bins / "longhorn-a.exe",
                 bins / "longhorn-b.exe",
                 bins / "longhorn-instance-manager.exe",

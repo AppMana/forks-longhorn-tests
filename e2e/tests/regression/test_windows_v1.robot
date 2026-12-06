@@ -13,6 +13,8 @@ Resource    ../../keywords/engine_image.resource
 Resource    ../../keywords/setting.resource
 Resource    ../../keywords/replica.resource
 Resource    ../../keywords/node.resource
+Resource    ../../keywords/volume.resource
+Resource    ../../keywords/snapshot.resource
 
 Test Setup       Set Up Windows Test Environment
 Test Teardown    Cleanup test resources
@@ -121,6 +123,64 @@ Test Linux Engine With Linux And Windows Replicas
     Then Volume of deployment linux-windows-mixed replicas should be on nodes    ${linux_node}    ${windows_node}
     And Write 16 MB data to file data.bin in deployment linux-windows-mixed
     And Check deployment linux-windows-mixed data in file data.bin is intact
+
+Test Linux And Windows Replicas Hold The Same Snapshots After Partial Allocation Unit Writes
+    [Tags]    coretest    mixed-replicas    snapshot
+    [Documentation]
+    ...    NTFS allocates sparse files in 64 KiB units. 4 KiB writes, random
+    ...    and zero, inside units that hold a snapshot's data must leave a Windows
+    ...    replica with the same snapshot bytes as a Linux replica, so the snapshot
+    ...    checksum vote agrees, and the Windows replica must read the volume
+    ...    exactly after it reopens and when it alone serves reads. Rebuilds in
+    ...    both directions must keep both properties.
+    Require Linux Mixed Replica Topology
+    ${linux_node}=    Find Topology Node    linux    ext4
+    ${windows_node}=    Find Topology Node    windows    ntfs
+    Given Setting snapshot-data-integrity is set to {"v1":"enabled","v2":"disabled"}
+    And Setting snapshot-data-integrity-immediate-check-after-snapshot-creation is set to {"v1":"true","v2":"false"}
+    And Set Node Tags    ${linux_node}    checksum-mixed-test
+    And Set Node Tags    ${windows_node}    checksum-mixed-test
+    @{node_selector}=    Create List    checksum-mixed-test
+    And Create volume 0 with    size=64Mi    numberOfReplicas=2    dataEngine=v1    nodeSelector=${node_selector}
+    ${volume_name}=    generate_name_with_suffix    volume    0
+    And attach_volume    ${volume_name}    ${linux_node}
+    And Wait for volume 0 healthy
+    And Write 16 Mi data to volume 0
+    And Create snapshot 0 of volume 0
+    And Wait for volume 0 snapshot 0 checksum to be calculated
+
+    FOR    ${block}    IN    3    37    1029    2047
+        write_volume_block    ${volume_name}    ${block}
+    END
+    FOR    ${block}    IN    70    1500
+        write_volume_block    ${volume_name}    ${block}    zero=true
+    END
+    When Create snapshot 1 of volume 0
+    Then Wait for volume 0 snapshot 1 checksum to be calculated
+    ${expected}=    get_volume_checksum_direct    ${volume_name}    16
+
+    When Detach volume 0
+    And Wait for volume 0 detached
+    And attach_volume    ${volume_name}    ${linux_node}
+    And Wait for volume 0 healthy
+    And delete_volume_replica_on_node_name    ${volume_name}    ${linux_node}
+    ${windows_only}=    get_volume_checksum_direct    ${volume_name}    16
+    Then Should Be Equal    ${windows_only}    ${expected}
+
+    When Wait for volume 0 healthy
+    And Create snapshot 2 of volume 0
+    Then Wait for volume 0 snapshot 2 checksum to be calculated
+    When delete_volume_replica_on_node_name    ${volume_name}    ${windows_node}
+    ${linux_rebuilt_from_windows}=    get_volume_checksum_direct    ${volume_name}    16
+    Then Should Be Equal    ${linux_rebuilt_from_windows}    ${expected}
+
+    When Wait for volume 0 healthy
+    And Create snapshot 3 of volume 0
+    Then Wait for volume 0 snapshot 3 checksum to be calculated
+    When delete_volume_replica_on_node_name    ${volume_name}    ${linux_node}
+    ${windows_rebuilt_from_linux}=    get_volume_checksum_direct    ${volume_name}    16
+    Then Should Be Equal    ${windows_rebuilt_from_linux}    ${expected}
+    And Wait for volume 0 healthy
 
 Test Windows Online Expansion Is Tracked As A Known Gap
     [Tags]    expansion

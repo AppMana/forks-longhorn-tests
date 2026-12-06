@@ -5,6 +5,7 @@ from engine import Engine
 from enginefrontend import EngineFrontend
 from node import Node
 from node.utility import check_replica_locality
+from node_exec import NodeExec
 
 from replica import Replica
 
@@ -668,3 +669,27 @@ class volume_keywords:
 
     def enable_volume_frontend(self, volume_name):
         self.volume.enable_volume_frontend(volume_name)
+
+    def write_volume_block(self, volume_name, block, zero=False):
+        """Write one 4 KiB block of the volume, random or zeros, past the page cache."""
+        self.volume.wait_for_volume_state(volume_name, "attached")
+        node_name = self.volume.get(volume_name)["spec"]["nodeID"]
+        endpoint = self.volume.get_endpoint(volume_name)
+        source = "/dev/zero" if str(zero).lower() == "true" else "/dev/urandom"
+        cmd = f"dd if={source} of={endpoint} bs=4096 seek={int(block)} count=1 oflag=direct conv=notrunc status=none"
+        logging(f"Writing {'zero' if source == '/dev/zero' else 'random'} 4 KiB block {block} of volume {volume_name}")
+        NodeExec(node_name).issue_cmd(["sh", "-c", cmd])
+
+    def get_volume_checksum_direct(self, volume_name, size_mb):
+        """Checksum of the volume's first size_mb MiB, read past the page cache."""
+        node_name = self.volume.get(volume_name)["spec"]["nodeID"]
+        assert node_name, f"Volume {volume_name} must be attached before reading"
+        endpoint = self.volume.get_endpoint(volume_name)
+        cmd = f"dd if={endpoint} bs=1M count={int(size_mb)} iflag=direct status=none | md5sum | awk '{{print $1}}' | tr -d ' \\n'"
+        checksum = NodeExec(node_name).issue_cmd(["sh", "-c", cmd])
+        logging(f"Volume {volume_name} direct checksum of {size_mb} MiB = {checksum}")
+        return checksum
+
+    def delete_volume_replica_on_node_name(self, volume_name, node_name):
+        logging(f"Deleting volume {volume_name}'s replica on node {node_name}")
+        self.volume.delete_replica(volume_name, node_name)

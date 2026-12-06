@@ -709,7 +709,7 @@ rm -f /var/lib/k0s/images/*.tar
 
 func provisionColdMultiNodeBaseCluster(t *testing.T, ctx context.Context, h *labExecHelper, rtSpec runtimeInputSpec, rtTx, rtCfg []byte) multiNodeMediaMetadata {
 	t.Helper()
-	t.Log("cold-provisioning 3 Ubuntu 22.04 VMs + 2 Windows Server 2022 VMs in parallel")
+	t.Log("cold-provisioning 3 Ubuntu 24.04 VMs + 2 Windows Server 2022 VMs in parallel")
 
 	// 1. Bootstrap all 3 Linux VMs in parallel (persistent fstab + lab-net-up.service + open-iscsi/nfs/cryptsetup/xfsprogs)
 	var linuxWG sync.WaitGroup

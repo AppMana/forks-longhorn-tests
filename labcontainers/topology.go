@@ -119,7 +119,7 @@ func LonghornLabNodes() map[string]*labv1.NodeExtension {
 }
 
 // LonghornMultiNodeTopology builds an isolated 5-VM mixed-OS cluster
-// (3 Ubuntu 22.04 nodes + 2 Windows Server 2022 nodes) connected through an
+// (3 Ubuntu 24.04 nodes + 2 Windows Server 2022 nodes) connected through an
 // isolated L2 Alpine bridge node with zero external network access.
 func LonghornMultiNodeTopology(linuxImage, windowsImage, switchImage, qualISO, longhornISO string) *core.Config {
 	if switchImage == "" {
