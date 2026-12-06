@@ -453,7 +453,7 @@ func TestStrictLocalDrainScript(t *testing.T) {
 	for _, want := range []string{
 		`"value":"block-for-eviction-if-contains-last-replica"`,
 		"dataLocality: strict-local",
-		"k0s kubectl drain \"$node\"",
+		"k0s kubectl drain \"$node\" --ignore-daemonsets --delete-emptydir-data --force",
 		"k0s kubectl uncordon \"$node\"",
 		"3 minutes after uncordon",
 		"was not reclaimed after the drain",

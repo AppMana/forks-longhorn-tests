@@ -92,7 +92,7 @@ k0s kubectl -n default wait --for=condition=Ready pod/$n --timeout=300s
 vol=$(k0s kubectl -n default get pvc $n -o jsonpath='{.spec.volumeName}')
 [ "$(replica_count)" -eq 1 ] || fail "volume $vol starts with $(replica_count) replicas"
 
-k0s kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --pod-selector=app=$n --timeout=300s \
+k0s kubectl drain "$node" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=app=$n --timeout=300s \
   || fail "drain of $node did not evict pod $n"
 sleep 60
 if [ -n "%[4]s" ]; then
