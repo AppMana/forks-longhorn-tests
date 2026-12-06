@@ -493,12 +493,29 @@ class Node:
         exec_cmd = ["kubectl", "taint", "node", node_name, taint, "--overwrite"]
         res = subprocess_exec_cmd(exec_cmd)
 
+    V2_DATA_ENGINE_OPT_OUT_LABEL = "node.longhorn.io/disable-v2-data-engine"
+
+    def list_v2_data_engine_worker_names(self):
+        core_api = client.CoreV1Api()
+        return [
+            node_name for node_name in self.list_node_names_by_role("worker")
+            if (core_api.read_node(node_name).metadata.labels or {}).get(self.V2_DATA_ENGINE_OPT_OUT_LABEL) != "true"
+        ]
+
     def cleanup_node_labels(self):
+        # Windows has no V2 data engine, so Windows nodes register with the
+        # upstream opt-out label and keep it; tests only add it to Linux nodes.
+        core_api = client.CoreV1Api()
         nodes = self.list_node_names_by_role("worker")
         for node_name in nodes:
             logging(f"Cleaning up node {node_name} labels")
             # we can't blindly clean up all labels since there are some k8s default labels
-            exec_cmd = ["kubectl", "label", "node", node_name, "node.longhorn.io/disable-v2-data-engine-"]
+            labels = core_api.read_node(node_name).metadata.labels or {}
+            if labels.get("kubernetes.io/os", "linux").lower() == "windows":
+                change = f"{self.V2_DATA_ENGINE_OPT_OUT_LABEL}=true"
+                exec_cmd = ["kubectl", "label", "node", node_name, change, "--overwrite"]
+            else:
+                exec_cmd = ["kubectl", "label", "node", node_name, f"{self.V2_DATA_ENGINE_OPT_OUT_LABEL}-"]
             res = subprocess_exec_cmd(exec_cmd)
 
     def cleanup_node_taints(self):

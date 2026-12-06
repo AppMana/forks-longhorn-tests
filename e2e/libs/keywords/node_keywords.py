@@ -79,6 +79,9 @@ class node_keywords:
     def cleanup_node_labels(self):
         self.node.cleanup_node_labels()
 
+    def get_v2_data_engine_worker_nodes(self):
+        return self.node.list_v2_data_engine_worker_names()
+
     def cleanup_node_taints(self):
         self.node.cleanup_node_taints()
 
