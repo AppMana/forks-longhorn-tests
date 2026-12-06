@@ -288,7 +288,9 @@ func cmdQuotedArgs(args []string) string {
 }
 
 // windowsReFSVolumeScript creates, attaches and mounts a ReFS VHDX with the
-// given cluster size at C:\LabQualification\refs<n>k\.
+// given cluster size at C:\LabQualification\refs<n>k\. diskpart attaches it:
+// once the Containers feature is installed, MSFT_DiskImage (Mount-DiskImage,
+// Get-DiskImage) refuses SYSTEM with access denied.
 func windowsReFSVolumeScript(cluster int) string {
 	name := fmt.Sprintf("refs%dk", cluster/1024)
 	return fmt.Sprintf(`$ErrorActionPreference = 'Stop'
@@ -299,12 +301,14 @@ if (-not (Test-Path $vhd)) {
   diskpart /s C:\LabQualification\%[1]s-diskpart.txt | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "diskpart failed to create $vhd" }
 }
-$image = Get-DiskImage -ImagePath $vhd
-if (-not $image.Attached) {
-  Mount-DiskImage -ImagePath $vhd -NoDriveLetter | Out-Null
-  $image = Get-DiskImage -ImagePath $vhd
+$disk = Get-Disk | Where-Object Location -eq $vhd
+if ($null -eq $disk) {
+  @("select vdisk file=$vhd", "attach vdisk") | Out-File -Encoding ascii C:\LabQualification\%[1]s-attach.txt
+  diskpart /s C:\LabQualification\%[1]s-attach.txt | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "diskpart failed to attach $vhd" }
+  $disk = Get-Disk | Where-Object Location -eq $vhd
 }
-$disk = Get-Disk -Number $image.Number
+if ($null -eq $disk) { throw "$vhd is not attached" }
 if ($disk.PartitionStyle -eq 'RAW') {
   Initialize-Disk -Number $disk.Number -PartitionStyle GPT
   $new = New-Partition -DiskNumber $disk.Number -UseMaximumSize

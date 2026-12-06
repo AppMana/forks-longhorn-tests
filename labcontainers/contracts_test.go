@@ -659,7 +659,7 @@ func TestWindowsNativeUnitTestsRunOnEachFilesystem(t *testing.T) {
 		}
 		volume := windowsReFSVolumeScript(v.Cluster)
 		mount := fmt.Sprintf(`C:\LabQualification\refs%dk\`, v.Cluster/1024)
-		for _, want := range []string{fmt.Sprintf("-FileSystem ReFS -AllocationUnitSize %d", v.Cluster), fmt.Sprintf("AllocationUnitSize -ne %d", v.Cluster), mount, "Mount-DiskImage"} {
+		for _, want := range []string{fmt.Sprintf("-FileSystem ReFS -AllocationUnitSize %d", v.Cluster), fmt.Sprintf("AllocationUnitSize -ne %d", v.Cluster), mount, "attach vdisk", "Where-Object Location -eq $vhd"} {
 			if !strings.Contains(volume, want) {
 				t.Errorf("%s volume script lacks %q", v.Name, want)
 			}
