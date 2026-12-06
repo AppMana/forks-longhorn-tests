@@ -3,7 +3,7 @@ module github.com/longhorn/longhorn-tests/labcontainers
 go 1.26.3
 
 require (
-	github.com/appmana/labcontainers v0.3.0-alpha.1
+	github.com/appmana/labcontainers v0.3.0-alpha.1.0.20261206183648-5f5b1ba06a06
 	github.com/distribution/reference v0.6.0
 	github.com/k0sproject/k0s v1.36.3-0.20260626104849-bdf1c22c23a5
 	github.com/srl-labs/containerlab v0.79.0
