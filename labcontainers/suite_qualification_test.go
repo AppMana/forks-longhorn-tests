@@ -246,13 +246,7 @@ func (h *labExecHelper) checkpointAllVMs(dir string, labels map[string]string) {
 		h.t.Fatalf("checkpoint %s: %v", dir, err)
 	}
 	h.t.Logf("saved checkpoint %s (%d MiB across %v)", dir, saved.GetSizeBytes()/(1<<20), saved.GetNodes())
-	for _, vm := range vms {
-		if err := h.lab.Node(vm).Start(h.ctx); err != nil {
-			h.t.Fatalf("start %s after checkpoint: %v", vm, err)
-		}
-	}
-	h.ensureSwitchBridge()
-	h.syncAllClocks()
+	h.startAllVMs(vms, "after checkpoint")
 }
 
 // checkpointLabels tags a checkpoint with the topology revision it was taken
@@ -276,10 +270,69 @@ func (h *labExecHelper) restoreAllVMs(dir string) {
 	if _, err := h.lab.Restore(h.ctx, dir, vms...); err != nil {
 		h.t.Fatalf("restore checkpoint %s: %v", dir, err)
 	}
+	h.startAllVMs(vms, "after restore")
+}
+
+// windowsAgentBoot bounds how long a Windows guest that boots after a hard
+// power-off may take to answer on its guest agent channel, and
+// windowsAgentStarts how often such a guest is started before the lab fails.
+const (
+	windowsAgentBoot   = 6 * time.Minute
+	windowsAgentStarts = 3
+)
+
+// startAllVMs starts the powered-off VMs. After a hard power-off a Windows
+// guest can boot with a guest agent channel that never passes another
+// message: the guest's qemu-ga, even a newly started one, receives nothing,
+// while the guest itself runs (its kubelet stays Ready). Only a new QEMU
+// process and boot bring the channel back, so a Windows VM whose agent stays
+// silent for windowsAgentBoot is powered off and started again, at most
+// windowsAgentStarts times in all.
+func (h *labExecHelper) startAllVMs(vms []string, when string) {
+	h.t.Helper()
 	for _, vm := range vms {
 		if err := h.lab.Node(vm).Start(h.ctx); err != nil {
-			h.t.Fatalf("start %s after restore: %v", vm, err)
+			h.t.Fatalf("start %s %s: %v", vm, when, err)
 		}
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, len(vms))
+	for _, vm := range vms {
+		if !slices.Contains(MultiNodeWindowsNames, vm) {
+			continue
+		}
+		vm := vm
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for start := 1; ; start++ {
+				deadline := time.Now().Add(windowsAgentBoot)
+				for time.Now().Before(deadline) {
+					if r := h.execRaw(vm, 30*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
+						return
+					}
+					time.Sleep(5 * time.Second)
+				}
+				if start == windowsAgentStarts {
+					errs <- fmt.Errorf("%s guest agent silent through %d starts of %s each %s", vm, start, windowsAgentBoot, when)
+					return
+				}
+				h.t.Logf("%s guest agent silent %s after start %d %s; powering it off and starting it again", vm, windowsAgentBoot, start, when)
+				if err := h.lab.Node(vm).PowerOff(h.ctx); err != nil {
+					errs <- fmt.Errorf("power off %s: %v", vm, err)
+					return
+				}
+				if err := h.lab.Node(vm).Start(h.ctx); err != nil {
+					errs <- fmt.Errorf("start %s: %v", vm, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		h.t.Fatal(err)
 	}
 	h.ensureSwitchBridge()
 	h.syncAllClocks()
