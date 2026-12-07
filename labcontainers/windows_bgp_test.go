@@ -8,8 +8,30 @@ import (
 )
 
 // windowsBGPFeatures are the Windows roles production installs on a worker:
-// the container runtime and RRAS, which runs the node's BGP speaker.
-var windowsBGPFeatures = []string{"Containers", "RemoteAccess", "Routing", "RSAT-RemoteAccess-PowerShell"}
+// the container runtime, Hyper-V, whose vhdmp and vmms serve differencing
+// VHDX volumes, and RRAS, which runs the node's BGP speaker.
+var windowsBGPFeatures = []string{"Containers", "Hyper-V", "Hyper-V-PowerShell", "RemoteAccess", "Routing", "RSAT-RemoteAccess-PowerShell"}
+
+// windowsHyperVScript proves the Hyper-V storage path on a worker: vmms runs
+// and a differencing VHDX over a dynamic parent is created, mounted and
+// removed.
+const windowsHyperVScript = `$ErrorActionPreference = 'Stop'
+$vmms = Get-Service vmms
+if ($vmms.Status -ne 'Running') { throw "vmms is $($vmms.Status)" }
+$dir = 'C:\LabQualification\hyperv-check'
+Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $dir | Out-Null
+try {
+  New-VHD -Path "$dir\parent.vhdx" -SizeBytes 64MB -Dynamic | Out-Null
+  New-VHD -Path "$dir\child.vhdx" -ParentPath "$dir\parent.vhdx" -Differencing | Out-Null
+  $disk = Mount-VHD -Path "$dir\child.vhdx" -Passthru -NoDriveLetter | Get-Disk
+  if ($disk.Size -ne 64MB) { throw "differencing disk size $($disk.Size)" }
+  Dismount-VHD -Path "$dir\child.vhdx"
+} finally {
+  Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+}
+Write-Output 'HYPERV_VHD_READY'
+`
 
 // windowsRRASScript configures RRAS LAN routing as production's worker
 // playbook does. Without it confd's Add-BgpRouter and Add-BgpPeer fail, the
@@ -79,6 +101,18 @@ func (h *labExecHelper) assertNoWindowsSourceVIP() {
 		cmdline := string(h.waitCmd(wn, 3*time.Minute, h.psArgs(`$p = @(Get-CimInstance Win32_Process -Filter "Name='kube-proxy.exe'"); if ($p.Count -ne 1) { throw "kube-proxy processes: $($p.Count)" }; $p[0].CommandLine`)...))
 		if strings.Contains(cmdline, "source-vip") {
 			h.t.Fatalf("%s kube-proxy runs with a source VIP: %s", wn, cmdline)
+		}
+	}
+}
+
+// assertWindowsHyperV fails unless every Windows worker runs Hyper-V's
+// differencing VHDX path.
+func (h *labExecHelper) assertWindowsHyperV() {
+	h.t.Helper()
+	for _, wn := range MultiNodeWindowsNames {
+		r := h.execRaw(wn, 3*time.Minute, h.psArgs(windowsHyperVScript)...)
+		if r.GetExitCode() != 0 || !strings.Contains(string(r.GetStdout()), "HYPERV_VHD_READY") {
+			h.t.Fatalf("%s Hyper-V differencing VHDX (%d): %s\n%s", wn, r.GetExitCode(), r.GetStdout(), r.GetStderr())
 		}
 	}
 }

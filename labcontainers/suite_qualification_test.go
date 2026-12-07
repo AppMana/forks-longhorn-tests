@@ -658,6 +658,7 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	}
 	h.probeWindowsHostServices()
 	h.assertNoWindowsSourceVIP()
+	h.assertWindowsHyperV()
 
 	installLonghornV1130AndTestInfra(t, h, media)
 
