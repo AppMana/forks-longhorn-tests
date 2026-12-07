@@ -179,55 +179,6 @@ func (h *labExecHelper) syncAllClocks() {
 	}
 }
 
-// reaffirmWindowsPodRoutes ensures Windows host-compartment routes exist for
-// ServiceCIDR (via linux-1) and every Linux node's Calico IPAM block so
-// hostNetwork HostProcess Longhorn pods reach Linux pods on all 3 Linux nodes.
-func (h *labExecHelper) reaffirmWindowsPodRoutes() {
-	h.t.Helper()
-	rawBlocks := h.waitCmd("linux-1", 2*time.Minute, "sh", "-ec", `
-k0s kubectl get blockaffinities.crd.projectcalico.org -o json | python3 -c '
-import json, sys
-items = json.load(sys.stdin).get("items") or []
-out = []
-for it in items:
-    spec = it.get("spec") or {}
-    node = spec.get("node", "")
-    cidr = spec.get("cidr", "")
-    if node.startswith("linux-") and cidr:
-        out.append({"node": node, "cidr": cidr})
-assert len(out) >= 3, f"expected >=3 linux blockaffinities, got {out}"
-print(json.dumps(out))
-'
-`)
-	var blocks []struct {
-		Node string `json:"node"`
-		CIDR string `json:"cidr"`
-	}
-	if err := json.Unmarshal(rawBlocks, &blocks); err != nil {
-		h.t.Fatalf("parse blockaffinities: %v (%s)", err, rawBlocks)
-	}
-	for _, wn := range MultiNodeWindowsNames {
-		winIP := MultiNodeIPs[wn]
-		var routeLines []string
-		routeLines = append(routeLines, fmt.Sprintf(
-			`if (!(Get-NetRoute -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue)) { New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $idx -NextHop '%s' | Out-Null }`,
-			ServiceCIDR, ServiceCIDR, LinuxNodeIP,
-		))
-		for _, b := range blocks {
-			nextHop := MultiNodeIPs[b.Node]
-			if nextHop == "" {
-				continue
-			}
-			routeLines = append(routeLines, fmt.Sprintf(
-				`Remove-NetRoute -DestinationPrefix '%s' -Confirm:$false -ErrorAction SilentlyContinue; New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $idx -NextHop '%s' | Out-Null`,
-				b.CIDR, b.CIDR, nextHop,
-			))
-		}
-		ps := fmt.Sprintf("$idx = (Get-NetIPAddress -IPAddress '%s').InterfaceIndex;\n%s", winIP, strings.Join(routeLines, "\n"))
-		h.run(wn, time.Minute, h.psArgs(ps)...)
-	}
-}
-
 func (h *labExecHelper) checkpointAllVMs(dir string, labels map[string]string) {
 	h.t.Helper()
 	vms := allMultiNodeVMs()
@@ -247,14 +198,16 @@ func (h *labExecHelper) checkpointAllVMs(dir string, labels map[string]string) {
 	h.startAllVMs(vms, "after checkpoint")
 }
 
-// checkpointLabels tags a checkpoint with the topology revision it was taken
-// from, so a checkpoint from an older node layout is never restored.
-func checkpointLabels(stage string) map[string]string {
-	return map[string]string{"stage": stage, "topology": MultiNodeTopologyRevision}
+// checkpointLabels tags a checkpoint with the topology revision and the
+// cluster network it was taken from, so a checkpoint from an older node layout
+// or another network is never restored.
+func checkpointLabels(stage, network string) map[string]string {
+	return map[string]string{"stage": stage, "topology": MultiNodeTopologyRevision, "network": network}
 }
 
-func checkpointMatchesTopology(m checkpoint.Manifest) bool {
-	return m.Labels["topology"] == MultiNodeTopologyRevision && slices.Equal(m.NodeNames(), slices.Sorted(slices.Values(allMultiNodeVMs())))
+func checkpointMatches(m checkpoint.Manifest, network string) bool {
+	return m.Labels["topology"] == MultiNodeTopologyRevision && m.Labels["network"] == network &&
+		slices.Equal(m.NodeNames(), slices.Sorted(slices.Values(allMultiNodeVMs())))
 }
 
 func (h *labExecHelper) restoreAllVMs(dir string) {
@@ -271,21 +224,13 @@ func (h *labExecHelper) restoreAllVMs(dir string) {
 	h.startAllVMs(vms, "after restore")
 }
 
-// windowsAgentBoot bounds how long a Windows guest that boots after a hard
-// power-off may take to answer on its guest agent channel, and
-// windowsAgentStarts how often such a guest is started before the lab fails.
-const (
-	windowsAgentBoot   = 6 * time.Minute
-	windowsAgentStarts = 3
-)
+// windowsAgentBoot bounds how long a Windows guest started after a
+// power-off may take to answer on its guest agent channel.
+const windowsAgentBoot = 6 * time.Minute
 
-// startAllVMs starts the powered-off VMs. After a hard power-off a Windows
-// guest can boot with a guest agent channel that never passes another
-// message: the guest's qemu-ga, even a newly started one, receives nothing,
-// while the guest itself runs (its kubelet stays Ready). Only a new QEMU
-// process and boot bring the channel back, so a Windows VM whose agent stays
-// silent for windowsAgentBoot is powered off and started again, at most
-// windowsAgentStarts times in all.
+// startAllVMs starts the powered-off VMs and waits for every Windows guest
+// agent to answer. A guest whose agent stays silent fails the lab, with the
+// container's and the guest's view of the agent channel recorded first.
 func (h *labExecHelper) startAllVMs(vms []string, when string) {
 	h.t.Helper()
 	for _, vm := range vms {
@@ -303,29 +248,15 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for start := 1; ; start++ {
-				deadline := time.Now().Add(windowsAgentBoot)
-				for time.Now().Before(deadline) {
-					if r := h.execRaw(vm, 30*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
-						return
-					}
-					time.Sleep(5 * time.Second)
-				}
-				if start == windowsAgentStarts {
-					errs <- fmt.Errorf("%s guest agent silent through %d starts of %s each %s", vm, start, windowsAgentBoot, when)
+			deadline := time.Now().Add(windowsAgentBoot)
+			for time.Now().Before(deadline) {
+				if r := h.execRaw(vm, 30*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
 					return
 				}
-				h.t.Logf("%s guest agent silent %s after start %d %s; powering it off and starting it again", vm, windowsAgentBoot, start, when)
-				h.windowsAgentEvidence(vm)
-				if err := h.lab.Node(vm).PowerOff(h.ctx); err != nil {
-					errs <- fmt.Errorf("power off %s: %v", vm, err)
-					return
-				}
-				if err := h.lab.Node(vm).Start(h.ctx); err != nil {
-					errs <- fmt.Errorf("start %s: %v", vm, err)
-					return
-				}
+				time.Sleep(5 * time.Second)
 			}
+			h.windowsAgentEvidence(vm)
+			errs <- fmt.Errorf("%s guest agent silent %s %s", vm, windowsAgentBoot, when)
 		}()
 	}
 	wg.Wait()
@@ -399,7 +330,6 @@ for n in linux-1 linux-2 linux-3 linux-4 windows-1 windows-2; do
 done
 [ "$bad" = 0 ]
 `)
-	h.reaffirmWindowsPodRoutes()
 }
 
 // startHostControlPoller bridges inside-VM Labcontainers Host provider requests
@@ -519,7 +449,6 @@ func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
 							h.waitCmd(req.Node, 3*time.Minute, "date", "-u", "-s", now)
 							h.run(req.Node, 30*time.Second, "/usr/local/sbin/lab-net-up.sh")
 						}
-						h.reaffirmWindowsPodRoutes()
 					}
 				case "reboot_node":
 					opErr = h.lab.Node(req.Node).PowerOff(pctx)
@@ -538,7 +467,6 @@ func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
 							h.waitCmd(req.Node, 3*time.Minute, "date", "-u", "-s", now)
 							h.run(req.Node, 30*time.Second, "/usr/local/sbin/lab-net-up.sh")
 						}
-						h.reaffirmWindowsPodRoutes()
 					}
 				default:
 					opErr = fmt.Errorf("unsupported hostctl action %q", req.Action)
@@ -573,10 +501,15 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	if qualISO == "" || longhornISO == "" {
 		t.Fatal("LABCONTAINERS_CALICO_MEDIA and LABCONTAINERS_LONGHORN_MEDIA are required")
 	}
-	if err := verifyFileSHA256(qualISO, os.Getenv("LABCONTAINERS_CALICO_MEDIA_SHA256")); err != nil {
+	qualSHA, err := fileSHA256(qualISO, os.Getenv("LABCONTAINERS_CALICO_MEDIA_SHA256"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyFileSHA256(longhornISO, os.Getenv("LABCONTAINERS_LONGHORN_MEDIA_SHA256")); err != nil {
+	network, err := multiNodeNetworkIdentity(qualSHA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fileSHA256(longhornISO, os.Getenv("LABCONTAINERS_LONGHORN_MEDIA_SHA256")); err != nil {
 		t.Fatal(err)
 	}
 	linuxImage := os.Getenv("LABCONTAINERS_VM_IMAGE")
@@ -705,9 +638,9 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 		if err := json.Unmarshal(rawMedia, &media); err != nil {
 			t.Fatal(err)
 		}
-		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s"))
+		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s", network))
 		h.waitAllK8sNodesReady(5 * time.Minute)
-	} else if m, err := client.ReadCheckpoint(baseCheckpointDir); err == nil && checkpointMatchesTopology(m) {
+	} else if m, err := client.ReadCheckpoint(baseCheckpointDir); err == nil && checkpointMatches(m, network) {
 		t.Logf("restoring existing base-k0s checkpoint from %s", baseCheckpointDir)
 		h.restoreAllVMs(baseCheckpointDir)
 		h.waitAllK8sNodesReady(5 * time.Minute)
@@ -720,14 +653,16 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	} else {
 		media = provisionColdMultiNodeBaseCluster(t, ctx, h, rtSpec, rtTx, rtCfg)
 		t.Log("saving base-k0s checkpoint across all 5 VMs")
-		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s"))
+		h.checkpointAllVMs(baseCheckpointDir, checkpointLabels("base-k0s", network))
 		h.waitAllK8sNodesReady(5 * time.Minute)
 	}
+	h.probeWindowsHostServices()
+	h.assertNoWindowsSourceVIP()
 
 	installLonghornV1130AndTestInfra(t, h, media)
 
 	t.Log("saving lh-1130-ready checkpoint across all 5 VMs")
-	h.checkpointAllVMs(lh1130CheckpointDir, checkpointLabels("lh-1130-ready"))
+	h.checkpointAllVMs(lh1130CheckpointDir, checkpointLabels("lh-1130-ready", network))
 	h.waitAllK8sNodesReady(5 * time.Minute)
 	waitLonghornAllNodesAndRunnerReady(t, h)
 
@@ -875,13 +810,10 @@ Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
 if (!(Get-NetFirewallRule -Name LabQualificationKubelet -ErrorAction SilentlyContinue)) {
   New-NetFirewallRule -Name LabQualificationKubelet -DisplayName LabQualificationKubelet -Direction Inbound -Action Allow -Protocol TCP -LocalPort 10250 -RemoteAddress %s | Out-Null
 }
-if (!(Get-NetFirewallRule -Name LabQualificationCalicoVXLAN -ErrorAction SilentlyContinue)) {
-  New-NetFirewallRule -Name LabQualificationCalicoVXLAN -DisplayName LabQualificationCalicoVXLAN -Direction Inbound -Action Allow -Protocol UDP -LocalPort 4789 -RemoteAddress %s | Out-Null
-}
 Set-Service -Name MSiSCSI -StartupType Automatic
 Start-Service -Name MSiSCSI
 New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
-`+windowsReplicaDataPathScript(), time.Now().UTC().Format(time.RFC3339), DataSubnet, DataSubnet)
+`+windowsReplicaDataPathScript(), time.Now().UTC().Format(time.RFC3339), DataSubnet)
 			r := h.execRaw(wn, 3*time.Minute, h.psArgs(prepScript)...)
 			if r.GetExitCode() != 0 {
 				winErrs <- fmt.Errorf("%s prep failed (%d): %s\n%s", wn, r.GetExitCode(), r.GetStdout(), r.GetStderr())
@@ -891,8 +823,12 @@ New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
 				winErrs <- fmt.Errorf("%s ConfigureUnattendedRecovery: %w", wn, err)
 				return
 			}
-			if err := winprovision.EnsureFeatures(ctx, winNode, winprovision.FeatureOptions{Names: []string{"Containers"}, AllowReboot: true}); err != nil {
-				winErrs <- fmt.Errorf("%s EnsureFeatures(Containers): %w", wn, err)
+			if err := winprovision.EnsureFeatures(ctx, winNode, winprovision.FeatureOptions{Names: windowsBGPFeatures, IncludeManagementTools: true, AllowReboot: true}); err != nil {
+				winErrs <- fmt.Errorf("%s EnsureFeatures(%v): %w", wn, windowsBGPFeatures, err)
+				return
+			}
+			if r := h.execRaw(wn, 3*time.Minute, h.psArgs(windowsRRASScript)...); r.GetExitCode() != 0 || !strings.Contains(string(r.GetStdout()), "RRAS_ROUTING_READY") {
+				winErrs <- fmt.Errorf("%s RRAS LAN routing (%d): %s\n%s", wn, r.GetExitCode(), r.GetStdout(), r.GetStderr())
 				return
 			}
 			postRebootScript := windowsPostRebootScript(time.Now().UTC().Format(time.RFC3339), winIP)
@@ -975,6 +911,7 @@ $stage | ConvertTo-Json -Compress
 	h.run("linux-1", time.Minute, "systemctl", "enable", "--now", "k0scontroller")
 	h.waitCmd("linux-1", 5*time.Minute, "k0s", "kubectl", "get", "--raw", "/readyz")
 	h.waitCmd("linux-1", 3*time.Minute, "k0s", "ctr", "--namespace=k8s.io", "version")
+	h.applyCalicoBGP(ctx)
 
 	linuxToken := bytes.TrimSpace(h.run("linux-1", time.Minute, "k0s", "token", "create", "--role=worker", "--expiry=24h"))
 	var joinLinuxWG sync.WaitGroup
@@ -1519,9 +1456,6 @@ $n=@(Get-NetAdapter -Physical)
 if ($n.Count -ne 1) { throw "expected 1 physical NIC, got $($n.Count)" }
 Set-NetIPInterface -InterfaceIndex $n[0].ifIndex -AddressFamily IPv4 -Dhcp Disabled
 New-NetIPAddress -InterfaceIndex $n[0].ifIndex -IPAddress %s -PrefixLength 24 -ErrorAction SilentlyContinue | Out-Null
-if (!(Get-NetRoute -DestinationPrefix '%s' -PolicyStore ActiveStore -ErrorAction SilentlyContinue)) {
-  New-NetRoute -DestinationPrefix '%s' -InterfaceIndex $n[0].ifIndex -NextHop %s | Out-Null
-}
 $media=(Get-Volume -FileSystemLabel LCQUAL).DriveLetter+':\'
 Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force C:\var\lib\k0s\images | Out-Null
@@ -1529,7 +1463,7 @@ Copy-Item ($media+'k0s.exe') C:\LabQualification\k0s.exe -Force
 foreach ($name in @('windows-cni.tar','windows-node.tar','windows-pause.tar','windows-proxy.tar')) {
   Copy-Item ($media+$name) C:\var\lib\k0s\images\ -Force
 }
-`, now, winIP, ServiceCIDR, ServiceCIDR, LinuxNodeIP) + windowsClusterDNSScript(dns)
+`, now, winIP) + windowsClusterDNSScript(dns)
 }
 
 // windowsClusterDNSScript installs the NRPT rule that forwards .cluster.local

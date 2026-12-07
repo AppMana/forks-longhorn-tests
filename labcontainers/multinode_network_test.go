@@ -1,36 +1,54 @@
 package labcontainers
 
 import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/json"
+	"fmt"
 
 	native "github.com/k0sproject/k0s/pkg/apis/k0s/v1beta1"
+	"github.com/projectcalico/calico/windows-adapter/pkg/deploy"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // multiNodeClusterConfig is the k0s configuration the multi-node lab's
-// controller starts with: the air-gapped image pins and the cluster network.
+// controller starts with: the air-gapped image pins, with the networking
+// images from the release lock, and production's Calico BGP network without
+// encapsulation.
 func multiNodeClusterConfig() (*native.ClusterConfig, error) {
 	imgSpec := func(repo, digest string) *native.ImageSpec {
 		return &native.ImageSpec{Image: repo, Version: "pinned@sha256:" + digest}
 	}
+	release, err := multiNodeNetworkRelease()
+	if err != nil {
+		return nil, err
+	}
+	pins, err := release.K0sImages(true)
+	if err != nil {
+		return nil, err
+	}
+	pin := func(i deploy.K0sImage) *native.ImageSpec {
+		return &native.ImageSpec{Image: i.Image, Version: i.Version}
+	}
 	images := &native.ClusterImages{
-		DefaultPullPolicy: "Never",
+		DefaultPullPolicy: pins.DefaultPullPolicy,
 		Pause:             imgSpec("quay.io/k0sproject/pause", "3fd84d58de3c3c61df545c1597fb76427a014a60778538225776e619214e8e90"),
 		CoreDNS:           imgSpec("quay.io/k0sproject/coredns", "0ddab76bb73fd71311482fa40b77c67b7d4f4630b5538fe6702062c797dd08dd"),
-		KubeProxy:         imgSpec("quay.io/k0sproject/kube-proxy", "b24d9f8b5e0265ac14fb532856e84af957eae2fb8fd38f8240c42b76e76e09a7"),
+		KubeProxy:         pin(pins.KubeProxy),
 		Calico: &native.CalicoImageSpec{
-			CNI:             imgSpec("ghcr.io/appmana/cni", "f539bc91040819066dd99c3232beb2c9e8b104456d919f307236bc922c6804c5"),
-			Node:            imgSpec("ghcr.io/appmana/node", "d5cba5b8f9c921ead5d11cec4c21651e1349b5ea1e5205acba8bc9ccd2aa7604"),
-			KubeControllers: imgSpec("ghcr.io/appmana/kube-controllers", "c3d379638dbcd1b6282a6058427e0ddc9586fdf05908d5d375d4cba9278cbf45"),
+			CNI:             pin(pins.Calico.CNI),
+			Node:            pin(pins.Calico.Node),
+			KubeControllers: pin(pins.Calico.KubeControllers),
 			Windows: &native.CalicoWindowsImageSpec{
-				CNI:  imgSpec("ghcr.io/appmana/cni", "f539bc91040819066dd99c3232beb2c9e8b104456d919f307236bc922c6804c5"),
-				Node: imgSpec("ghcr.io/appmana/node", "d5cba5b8f9c921ead5d11cec4c21651e1349b5ea1e5205acba8bc9ccd2aa7604"),
+				CNI:  pin(pins.Calico.Windows.CNI),
+				Node: pin(pins.Calico.Windows.Node),
 			},
 		},
 		Windows: &native.WindowsImageSpec{
 			Pause:     imgSpec("registry.k8s.io/pause", "fdc4b10480e0e8e97829b075ff7649b4ffadae1c97d35e608212dc526b82d4d0"),
-			KubeProxy: imgSpec("ghcr.io/appmana/kube-proxy", "84c4b084361e9ba3e41cb0bd32608bb9dea0b508bd6ae2e6aedc53476debdea6"),
+			KubeProxy: pin(pins.Windows.KubeProxy),
 		},
 	}
 	dnsPatch, err := json.Marshal(&corev1.ConfigMap{Data: map[string]string{"Corefile": `.:53 {
@@ -62,11 +80,9 @@ func multiNodeClusterConfig() (*native.ClusterConfig, error) {
 				PodCIDR:     PodCIDR,
 				ServiceCIDR: ServiceCIDR,
 				Calico: &native.Calico{
-					Mode:                  native.CalicoModeVXLAN,
-					Overlay:               "Always",
-					MTU:                   1450,
-					VxlanVNI:              4096,
-					VxlanPort:             4789,
+					Mode:                  native.CalicoModeBIRD,
+					Overlay:               "Never",
+					MTU:                   1500,
 					IPAutodetectionMethod: "cidr=" + DataSubnet,
 				},
 				CoreDNS: &native.CoreDNS{
@@ -78,4 +94,51 @@ func multiNodeClusterConfig() (*native.ClusterConfig, error) {
 			},
 		},
 	}, nil
+}
+
+//go:embed network-release.json
+var networkRelease []byte
+
+func multiNodeNetworkRelease() (deploy.Release, error) {
+	return deploy.ReadRelease(bytes.NewReader(networkRelease))
+}
+
+// multiNodeWindowsCalico is the calico-windows-adapter's Windows BGP
+// rendering for the lab's addresses and the release lock's Windows node image.
+func multiNodeWindowsCalico() (*deploy.Plan, error) {
+	release, err := multiNodeNetworkRelease()
+	if err != nil {
+		return nil, err
+	}
+	dns, err := (&native.Network{ServiceCIDR: ServiceCIDR}).DNSAddress(native.PrimaryFamilyIPv4)
+	if err != nil {
+		return nil, err
+	}
+	options, err := release.WindowsOptions(deploy.WindowsBGPOptions{
+		APIHost: LinuxNodeIP, APIPort: "6443", ServiceCIDR: ServiceCIDR, DNSAddress: dns,
+		AutodetectionMethod: "cidr=" + DataSubnet, Offline: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return deploy.NewPlan(options)
+}
+
+// multiNodeNetworkIdentity names the cluster network a base checkpoint holds:
+// the networking media, the k0s configuration and the Windows Calico manifest.
+func multiNodeNetworkIdentity(mediaSHA256 string) (string, error) {
+	cfg, err := multiNodeClusterConfig()
+	if err != nil {
+		return "", err
+	}
+	rendered, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	windows, err := multiNodeWindowsCalico()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(mediaSHA256 + "\n" + string(rendered) + "\n" + windows.SHA256()))
+	return fmt.Sprintf("%x", sum[:12]), nil
 }

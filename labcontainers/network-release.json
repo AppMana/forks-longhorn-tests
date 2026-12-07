@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "kubernetesVersion": "v1.37.2",
+  "calicoVersion": "v3.33.0",
+  "calicoNode": {
+    "reference": "ghcr.io/appmana/node@sha256:d8334b0842a46ac45ddd3d34ea5ff99b98100014f17a86450063cfeeb9532cbd",
+    "upstreamVersion": "v3.33.0",
+    "sourceRevision": "f7ce59cf167f38909862877a1324e39e842d6914"
+  },
+  "calicoWindowsNode": {
+    "reference": "ghcr.io/appmana/node@sha256:d8334b0842a46ac45ddd3d34ea5ff99b98100014f17a86450063cfeeb9532cbd",
+    "upstreamVersion": "v3.33.0",
+    "sourceRevision": "f7ce59cf167f38909862877a1324e39e842d6914"
+  },
+  "calicoCNI": {
+    "reference": "ghcr.io/appmana/cni@sha256:1a88f305770d1f3553e785bf3d506b6ea83d5d9c9cafc6d6b640843829211128",
+    "upstreamVersion": "v3.33.0",
+    "sourceRevision": "f7ce59cf167f38909862877a1324e39e842d6914"
+  },
+  "calicoWindowsCNI": {
+    "reference": "ghcr.io/appmana/cni@sha256:1a88f305770d1f3553e785bf3d506b6ea83d5d9c9cafc6d6b640843829211128",
+    "upstreamVersion": "v3.33.0",
+    "sourceRevision": "f7ce59cf167f38909862877a1324e39e842d6914"
+  },
+  "calicoControllers": {
+    "reference": "ghcr.io/appmana/kube-controllers@sha256:ce24a871347a14063b20b04dbf0319440c75a462a8c1a8a3243e6e1931b10ecd",
+    "upstreamVersion": "v3.33.0",
+    "sourceRevision": "f7ce59cf167f38909862877a1324e39e842d6914"
+  },
+  "kubeProxyLinux": {
+    "reference": "quay.io/k0sproject/kube-proxy@sha256:b24d9f8b5e0265ac14fb532856e84af957eae2fb8fd38f8240c42b76e76e09a7",
+    "upstreamVersion": "v1.37.2",
+    "sourceRevision": "c50e5395f1ae2d4a2c05f28fdcc38c0916cc1a32"
+  },
+  "kubeProxyWindows": {
+    "reference": "ghcr.io/appmana/kube-proxy@sha256:3b8b2513b80232ba15793dbd4d8a107931558f13c664dfb74db5569f54c54d9e",
+    "upstreamVersion": "v1.37.2",
+    "sourceRevision": "deeed04ef9b3689e8d50a9afbd4005a4dead6ed1"
+  }
+}

@@ -44,21 +44,23 @@ type runtimeInputSpec struct {
 
 const windowsServerCoreWorkload = "mcr.microsoft.com/windows/servercore@sha256:e10503b9a4f7faafa30aa0f5d0e8e7f7ca30a4496b3b87d61178b4d7c6815fb5"
 
-func verifyFileSHA256(path, expected string) error {
+// fileSHA256 returns a file's SHA-256 digest, failing when expected is set
+// and differs.
+func fileSHA256(path, expected string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return err
+		return "", err
 	}
 	got := fmt.Sprintf("%x", h.Sum(nil))
 	if expected != "" && !strings.EqualFold(got, strings.TrimSpace(expected)) {
-		return fmt.Errorf("sha256 mismatch for %s: got %s, want %s", path, got, expected)
+		return "", fmt.Errorf("sha256 mismatch for %s: got %s, want %s", path, got, expected)
 	}
-	return nil
+	return got, nil
 }
 
 // TestLiveLonghornWindowsV1Qualification boots an isolated Linux + Windows
@@ -71,10 +73,10 @@ func TestLiveLonghornWindowsV1Qualification(t *testing.T) {
 	if qualISO == "" || longhornISO == "" {
 		t.Skip("set LABCONTAINERS_CALICO_MEDIA and LABCONTAINERS_LONGHORN_MEDIA to run live VM qualification")
 	}
-	if err := verifyFileSHA256(qualISO, os.Getenv("LABCONTAINERS_CALICO_MEDIA_SHA256")); err != nil {
+	if _, err := fileSHA256(qualISO, os.Getenv("LABCONTAINERS_CALICO_MEDIA_SHA256")); err != nil {
 		t.Fatal(err)
 	}
-	if err := verifyFileSHA256(longhornISO, os.Getenv("LABCONTAINERS_LONGHORN_MEDIA_SHA256")); err != nil {
+	if _, err := fileSHA256(longhornISO, os.Getenv("LABCONTAINERS_LONGHORN_MEDIA_SHA256")); err != nil {
 		t.Fatal(err)
 	}
 	linuxImage := os.Getenv("LABCONTAINERS_VM_IMAGE")

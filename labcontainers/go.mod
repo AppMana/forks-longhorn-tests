@@ -198,6 +198,7 @@ require (
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/pmorjan/kmod v1.1.1 // indirect
 	github.com/proglottis/gpgme v0.1.6 // indirect
+	github.com/projectcalico/calico/windows-adapter v0.0.0
 	github.com/prometheus/client_golang v1.23.2 // indirect
 	github.com/prometheus/client_model v0.6.2 // indirect
 	github.com/prometheus/common v0.67.5 // indirect
@@ -304,3 +305,5 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 	tags.cncf.io/container-device-interface v1.1.0 // indirect
 )
+
+replace github.com/projectcalico/calico/windows-adapter => github.com/AppMana/forks-calico-windows-ipv6/windows-adapter v0.0.0-20261205101733-f7ce59cf167f
