@@ -26,8 +26,10 @@ WIN_REGISTRAR = "longhornio/csi-node-driver-registrar:v2.18.0"
 WIN_REGISTRAR_WIN2022_DIGEST = "sha256:8e84b630b242748e2f72940f83068763f980d932690a052933cf2728e9c76bce"
 E2E_RUNNER_IMAGE = "longhornio/longhorn-e2e-test:lab"
 
-# Images of the forks' chart (deploy/longhorn-images.txt) the lab builds from
-# the forks rather than pulling.
+# Images of the forks' chart (deploy/longhorn-images.txt) that carry the
+# Longhorn version and are not imported as upstream sidecars: the lab builds
+# the manager, engine and instance manager from the forks, and its install
+# runs no longhorn-cli job.
 LONGHORN_BUILT_REPOS = (
     "longhornio/longhorn-manager",
     "longhornio/longhorn-engine",
