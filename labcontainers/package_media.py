@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an offline ISO (label LCLH) carrying Longhorn v1.13.0 + v1.12.2 + E2E/Pytest suite images & fixtures."""
+"""Build an offline ISO (label LCLH) carrying the forks' Longhorn build, the v1.12.2 upgrade source, and E2E/Pytest suite images & fixtures."""
 
 import argparse
 import hashlib
@@ -14,29 +14,28 @@ import tempfile
 import urllib.request
 
 
-MANAGER_IMAGE = "ghcr.io/appmana/longhorn-manager:v1.13.0-lab.2"
-ENGINE_IMAGE_A = "ghcr.io/appmana/longhorn-engine:v1.13.0-lab.1"
-ENGINE_IMAGE_B = "ghcr.io/appmana/longhorn-engine:v1.13.0-lab.2"
-IM_IMAGE = "ghcr.io/appmana/longhorn-instance-manager:v1.13.0-lab.2"
-CSI_PROXY_RED = "ghcr.io/appmana/csi-proxy:v1.13.0-lab.red"
-CSI_PROXY_GREEN = "ghcr.io/appmana/csi-proxy:v1.13.0-lab.2"
+MANAGER_IMAGE = "ghcr.io/appmana/longhorn-manager:lab-2"
+ENGINE_IMAGE_A = "ghcr.io/appmana/longhorn-engine:lab-1"
+ENGINE_IMAGE_B = "ghcr.io/appmana/longhorn-engine:lab-2"
+IM_IMAGE = "ghcr.io/appmana/longhorn-instance-manager:lab-2"
+CSI_PROXY_RED = "ghcr.io/appmana/csi-proxy:lab-red"
+CSI_PROXY_GREEN = "ghcr.io/appmana/csi-proxy:lab-2"
 CSI_PROXY_V112 = "ghcr.io/kubernetes-sigs/sig-windows/csi-proxy:v1.1.2"
 CSI_PROXY_V112_WIN2022_DIGEST = "sha256:efdad881b7db4e896a49146db25f7393d814ef504e1b00929a1d779e0b7425f7"
 WIN_REGISTRAR = "longhornio/csi-node-driver-registrar:v2.18.0"
 WIN_REGISTRAR_WIN2022_DIGEST = "sha256:8e84b630b242748e2f72940f83068763f980d932690a052933cf2728e9c76bce"
 E2E_RUNNER_IMAGE = "longhornio/longhorn-e2e-test:lab"
 
-LINUX_SIDECARS_AND_WORKLOADS = [
-    "longhornio/csi-attacher:v4.13.0",
-    "longhornio/csi-provisioner:v6.3.0",
-    "longhornio/csi-resizer:v2.2.1",
-    "longhornio/csi-snapshotter:v8.6.0",
-    "longhornio/csi-node-driver-registrar:v2.18.0",
-    "longhornio/livenessprobe:v2.20.0",
-    "longhornio/longhorn-ui:v1.13.0",
-    "longhornio/longhorn-share-manager:v1.13.0",
-    "longhornio/backing-image-manager:v1.13.0",
-    "longhornio/support-bundle-kit:v0.0.98",
+# Images of the forks' chart (deploy/longhorn-images.txt) the lab builds from
+# the forks rather than pulling.
+LONGHORN_BUILT_REPOS = (
+    "longhornio/longhorn-manager",
+    "longhornio/longhorn-engine",
+    "longhornio/longhorn-instance-manager",
+    "longhornio/longhorn-cli",
+)
+
+LINUX_WORKLOADS = [
     "registry.k8s.io/sig-storage/snapshot-controller:v8.2.0",
     "rustfs/rustfs:1.0.0",
     "longhornio/nfs-backupstore:latest",
@@ -74,6 +73,15 @@ PARROT_RAW_URL = "https://longhorn-backing-image.s3.dualstack.us-west-1.amazonaw
 # (images/ubuntu-single-nic/kernel.env). Host .debs resolve against it so they
 # match the packages the VM image was built from.
 UBUNTU_ARCHIVE_SNAPSHOT = "20261204T000000Z"
+
+
+def chart_images(lh_repo: Path) -> dict[str, str]:
+    """Repository to tag for every image the forks' chart deploys."""
+    images = {}
+    for line in (lh_repo / "deploy" / "longhorn-images.txt").read_text(encoding="utf-8").split():
+        repo, tag = line.rsplit(":", 1)
+        images[repo] = tag
+    return images
 
 
 def run(cmd, cwd=None, env=None):
@@ -268,12 +276,18 @@ def main() -> None:
         for d in (stage, bins, oci_dir, debs, bi_dir, charts_dir, snap_dir):
             d.mkdir(parents=True, exist_ok=True)
 
+        images = chart_images(lh_repo)
+        version = images["longhornio/longhorn-manager"]
+        if any(images[r] != version for r in LONGHORN_BUILT_REPOS):
+            raise SystemExit(f"chart images disagree on the Longhorn version: {images}")
+        sidecars = [f"{r}:{t}" for r, t in images.items() if r not in LONGHORN_BUILT_REPOS]
+
         mgr_sha = subprocess.check_output(["git", "-C", str(mgr_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
         im_sha = subprocess.check_output(["git", "-C", str(im_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
 
         # 1. Build Linux & Windows binaries
         mgr_ldflags = (
-            f"-X github.com/longhorn/longhorn-manager/meta.Version=v1.13.0 "
+            f"-X github.com/longhorn/longhorn-manager/meta.Version={version} "
             f"-X github.com/longhorn/longhorn-manager/meta.GitCommit={mgr_sha}"
         )
         run(
@@ -314,7 +328,7 @@ def main() -> None:
         )
 
         for suffix, commit_id in (("a", "lab1130a0001"), ("b", "lab1130b0002")):
-            eng_ldflags = f"-X main.Version=v1.13.0 -X main.GitCommit={commit_id}"
+            eng_ldflags = f"-X main.Version={version} -X main.GitCommit={commit_id}"
             run(
                 ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", eng_ldflags, "-o", str(bins / f"longhorn-{suffix}"), "."],
                 cwd=eng_repo,
@@ -326,7 +340,7 @@ def main() -> None:
                 env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
             )
 
-        im_ldflags = f"-X main.Version=v1.13.0 -X main.GitCommit={im_sha}"
+        im_ldflags = f"-X main.Version={version} -X main.GitCommit={im_sha}"
         run(
             ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", im_ldflags, "-o", str(bins / "longhorn-instance-manager"), "."],
             cwd=im_repo,
@@ -359,22 +373,23 @@ def main() -> None:
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
 
-        # 2. Pull & build Linux v1.13.0 + workload + v1.12.2 + E2E runner images
+        # 2. Pull & build the chart's Linux images + workload + v1.12.2 + E2E runner images
         base_pulls = [
-            "longhornio/longhorn-manager:v1.13.0",
-            "longhornio/longhorn-engine:v1.13.0",
-            "longhornio/longhorn-instance-manager:v1.13.0",
-            *LINUX_SIDECARS_AND_WORKLOADS,
+            f"longhornio/longhorn-manager:{version}",
+            f"longhornio/longhorn-engine:{version}",
+            f"longhornio/longhorn-instance-manager:{version}",
+            *sidecars,
+            *LINUX_WORKLOADS,
             *LINUX_V1122_IMAGES,
         ]
         for img in base_pulls:
             run(["docker", "pull", "--platform", "linux/amd64", img])
 
         linux_specs = [
-            (MANAGER_IMAGE, "longhornio/longhorn-manager:v1.13.0", "longhorn-manager", "/usr/local/sbin/longhorn-manager"),
-            (ENGINE_IMAGE_A, "longhornio/longhorn-engine:v1.13.0", "longhorn-a", "/usr/local/bin/longhorn"),
-            (ENGINE_IMAGE_B, "longhornio/longhorn-engine:v1.13.0", "longhorn-b", "/usr/local/bin/longhorn"),
-            (IM_IMAGE, "longhornio/longhorn-instance-manager:v1.13.0", "longhorn-instance-manager", "/usr/local/bin/longhorn-instance-manager"),
+            (MANAGER_IMAGE, f"longhornio/longhorn-manager:{version}", "longhorn-manager", "/usr/local/sbin/longhorn-manager"),
+            (ENGINE_IMAGE_A, f"longhornio/longhorn-engine:{version}", "longhorn-a", "/usr/local/bin/longhorn"),
+            (ENGINE_IMAGE_B, f"longhornio/longhorn-engine:{version}", "longhorn-b", "/usr/local/bin/longhorn"),
+            (IM_IMAGE, f"longhornio/longhorn-instance-manager:{version}", "longhorn-instance-manager", "/usr/local/bin/longhorn-instance-manager"),
         ]
         for tag, base_img, src_bin, dst_path in linux_specs:
             ctx = work / ("ctx-linux-" + tag.split(":")[-1] + "-" + src_bin)
@@ -385,8 +400,8 @@ def main() -> None:
 
         build_e2e_runner_image(tests_repo, work, args.cache_dir)
 
-        linux_core_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, *LINUX_SIDECARS_AND_WORKLOADS[:10]]
-        linux_workload_images = LINUX_SIDECARS_AND_WORKLOADS[10:]
+        linux_core_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, *sidecars]
+        linux_workload_images = LINUX_WORKLOADS
         run(["docker", "save", "-o", str(stage / "linux-longhorn.tar"), *linux_core_images])
         run(["docker", "save", "-o", str(stage / "linux-workloads.tar"), *linux_workload_images])
         run(["docker", "save", "-o", str(stage / "linux-longhorn-v1122.tar"), *LINUX_V1122_IMAGES])
@@ -467,7 +482,7 @@ def main() -> None:
 
         run(["helm", "repo", "add", "longhorn", "https://charts.longhorn.io", "--force-update"])
         run(["helm", "pull", "longhorn/longhorn", "--version", "1.12.2", "--destination", str(charts_dir)])
-        shutil.copytree(lh_repo / "chart", charts_dir / "longhorn-1.13.0")
+        shutil.copytree(lh_repo / "chart", charts_dir / f"longhorn-{version.removeprefix('v')}")
 
         shutil.copy2(lh_repo / "deploy" / "longhorn.yaml", stage / "longhorn.yaml")
         shutil.copy2(lh_repo / "deploy" / "longhorn-windows-v1.yaml", stage / "longhorn-windows-v1.yaml")
@@ -486,6 +501,8 @@ def main() -> None:
             "csiProxyV112Image": CSI_PROXY_V112,
             "windowsRegistrarImage": WIN_REGISTRAR,
             "e2eRunnerImage": E2E_RUNNER_IMAGE,
+            "longhornVersion": version,
+            "chartImages": images,
         }
         (stage / "longhorn-media.json").write_text(json.dumps(manifest_meta, indent=2) + "\n")
 

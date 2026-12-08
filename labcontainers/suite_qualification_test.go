@@ -36,6 +36,12 @@ type multiNodeMediaMetadata struct {
 	CSIProxyV112Image     string `json:"csiProxyV112Image"`
 	WindowsRegistrarImage string `json:"windowsRegistrarImage"`
 	E2ERunnerImage        string `json:"e2eRunnerImage"`
+	// LonghornVersion is the version of the forks' chart, whose upstream
+	// manager, engine and instance manager images the lab images replace.
+	LonghornVersion string `json:"longhornVersion"`
+	// ChartImages maps each image repository the forks' chart deploys to
+	// its tag.
+	ChartImages map[string]string `json:"chartImages"`
 }
 
 type savedMultiNodeSession struct {
@@ -456,7 +462,7 @@ func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
 
 // TestProvisionMultiNodeMixedCluster provisions a 5-VM mixed-OS cluster
 // (linux-1..3 + windows-1..2), saves a base k0s checkpoint, installs Longhorn
-// v1.13.0 + Windows V1 + offline S3/NFS/BackingImage/Snapshotter/E2E-runner
+// the forks' Longhorn build + Windows V1 + offline S3/NFS/BackingImage/Snapshotter/E2E-runner
 // infrastructure, saves a Longhorn-ready checkpoint, and keeps the session
 // alive for rapid multi-suite qualification.
 func TestProvisionMultiNodeMixedCluster(t *testing.T) {
@@ -1063,9 +1069,9 @@ func loadLocalOrISOWindowsV1Manifest(h *labExecHelper) []byte {
 
 func installLonghornV1130AndTestInfra(t *testing.T, h *labExecHelper, media multiNodeMediaMetadata) {
 	t.Helper()
-	t.Log("installing Longhorn v1.13.0 + Windows V1 add-on + CSI snapshotter + S3/NFS backupstores + E2E/Pytest runner")
+	t.Log("installing Longhorn " + media.LonghornVersion + " + Windows V1 add-on + CSI snapshotter + S3/NFS backupstores + E2E/Pytest runner")
 
-	// Prune any multi-arch / v1.12.2 leftovers and import linux/amd64 v1.13.0 + workload images in parallel across linux-1..3
+	// Prune any multi-arch / v1.12.2 leftovers and import the linux/amd64 Longhorn + workload images in parallel across linux-1..3
 	var imgWG sync.WaitGroup
 	imgErrs := make(chan error, len(MultiNodeLinuxNames))
 	for _, ln := range MultiNodeLinuxNames {
@@ -1138,11 +1144,11 @@ with open("/opt/lh-install/snapshot-controller.yaml", "w") as f:
 k0s kubectl apply -f /mnt/longhorn/csi-snapshotter/snapshot-controller/rbac-snapshot-controller.yaml
 k0s kubectl apply -f /opt/lh-install/snapshot-controller.yaml
 
-# 2. Longhorn v1.13.0 Linux control-plane & data-plane first (wait for admission webhook before applying Windows V1 Settings!)
+# 2. Longhorn Linux control-plane & data-plane first (wait for admission webhook before applying Windows V1 Settings!)
 sed -E \
-  -e 's|(docker\.io/)?longhornio/longhorn-manager:v1\.13\.0|%s|g' \
-  -e 's|(docker\.io/)?longhornio/longhorn-engine:v1\.13\.0|%s|g' \
-  -e 's|(docker\.io/)?longhornio/longhorn-instance-manager:v1\.13\.0|%s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-manager:%[5]s|%[1]s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-engine:%[5]s|%[2]s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-instance-manager:%[5]s|%[3]s|g' \
   -e 's|imagePullPolicy: IfNotPresent|imagePullPolicy: Never|g' \
   /mnt/longhorn/longhorn.yaml >/opt/lh-install/longhorn.yaml
 k0s kubectl apply -f /opt/lh-install/longhorn.yaml
@@ -1204,7 +1210,7 @@ spec:
     effect: NoSchedule
   containers:
   - name: httpd
-    image: %s
+    image: %[4]s
     imagePullPolicy: Never
     command: ["python3", "-m", "http.server", "8080", "--directory", "/bi"]
     ports:
@@ -1230,7 +1236,7 @@ spec:
   - port: 80
     targetPort: 8080
 EOF
-`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.E2ERunnerImage))
+`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.E2ERunnerImage, strings.ReplaceAll(media.LonghornVersion, ".", `\.`)))
 
 	// Wait for Linux longhorn-manager + admission webhook before applying Windows V1 add-on (which includes Setting CRs validated by mutator/validator.longhorn.io!)
 	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager", "--timeout=20s")

@@ -88,7 +88,7 @@ func attachSavedMultiNodeSession(t *testing.T, timeout time.Duration) (context.C
 
 // robotDestructiveTags exclude cases that uninstall or upgrade Longhorn or
 // delete Kubernetes nodes. The lab installs Longhorn from manifests once per
-// checkpoint, and the v1.12.2 -> v1.13.0 upgrade has its own stage.
+// checkpoint, and the upgrade from v1.12.2 has its own stage.
 var robotDestructiveTags = []string{"-e", "uninstall", "-e", "upgrade", "-e", "node-delete"}
 
 type robotSuite struct {
@@ -770,19 +770,29 @@ k0s kubectl delete sc lh-win-ntfs-ha --ignore-not-found
 	})
 }
 
+// chartTag is the tag the forks' chart deploys repo with.
+func chartTag(t *testing.T, media multiNodeMediaMetadata, repo string) string {
+	t.Helper()
+	tag, ok := media.ChartImages[repo]
+	if !ok {
+		t.Fatalf("media chart images have no %s: %v", repo, media.ChartImages)
+	}
+	return tag
+}
+
 // TestMixedClusterLiveUpgrade1122To1130 restores the clean base-k0s checkpoint,
 // installs production-equivalent Longhorn v1.12.2 + kube-system/csi-proxy:v1.1.2
 // with active continuous-I/O Linux RWO, RWX ShareManager, single-replica,
 // BackingImage, and extra-disk workloads, performs a live Helm upgrade to
-// Longhorn v1.13.0 + Windows V1 add-on rollout, and verifies zero workload
+// the forks' Longhorn build + Windows V1 add-on rollout, and verifies zero workload
 // disruption, automatic live engine upgrade, and Windows NTFS/ReFS volumes.
 func TestMixedClusterLiveUpgrade1122To1130(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_UPGRADE_1122") != "1" {
-		t.Skip("set LABCONTAINERS_RUN_UPGRADE_1122=1 to run the live v1.12.2 -> v1.13.0 upgrade qualification")
+		t.Skip("set LABCONTAINERS_RUN_UPGRADE_1122=1 to run the live upgrade qualification from v1.12.2 to the forks' build")
 	}
 	_, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
 
-	t.Logf("restoring clean base-k0s checkpoint from %s for live v1.12.2 -> v1.13.0 upgrade simulation", meta.BaseCheckpointDir)
+	t.Logf("restoring clean base-k0s checkpoint from %s for the live upgrade from v1.12.2", meta.BaseCheckpointDir)
 	h.restoreAllVMs(meta.BaseCheckpointDir)
 	h.waitAllK8sNodesReady(5 * time.Minute)
 
@@ -1180,8 +1190,8 @@ EOF
 k0s kubectl -n default wait --for=condition=Ready pod/writer-upg-rwo pod/writer-upg-rwx-1 pod/writer-upg-rwx-2 pod/writer-upg-bi --timeout=300s
 `, meta.Media.E2ERunnerImage))
 
-	// 2. Perform live Helm upgrade from v1.12.2 -> v1.13.0 + kube-system/csi-proxy upgrade + Windows V1 add-on rollout!
-	t.Log("performing live Helm upgrade from Longhorn v1.12.2 to v1.13.0 + Windows V1 add-on rollout while RWO/RWX/BackingImage writers remain active")
+	// 2. Perform live Helm upgrade from v1.12.2 to the forks' build + kube-system/csi-proxy upgrade + Windows V1 add-on rollout!
+	t.Log("performing live Helm upgrade from Longhorn v1.12.2 to " + meta.Media.LonghornVersion + " + Windows V1 add-on rollout while RWO/RWX/BackingImage writers remain active")
 	for _, ln := range MultiNodeLinuxNames {
 		h.run(ln, 6*time.Minute, "sh", "-ec", `
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn.tar >/dev/null
@@ -1227,35 +1237,35 @@ image:
       tag: %s
     ui:
       repository: longhornio/longhorn-ui
-      tag: v1.13.0
+      tag: %[8]s
     shareManager:
       repository: longhornio/longhorn-share-manager
-      tag: v1.13.0
+      tag: %[9]s
     backingImageManager:
       repository: longhornio/backing-image-manager
-      tag: v1.13.0
+      tag: %[10]s
     supportBundleKit:
       repository: longhornio/support-bundle-kit
-      tag: v0.0.98
+      tag: %[11]s
   csi:
     attacher:
       repository: longhornio/csi-attacher
-      tag: v4.13.0
+      tag: %[12]s
     provisioner:
       repository: longhornio/csi-provisioner
-      tag: v6.3.0
+      tag: %[13]s
     nodeDriverRegistrar:
       repository: longhornio/csi-node-driver-registrar
-      tag: v2.18.0
+      tag: %[14]s
     resizer:
       repository: longhornio/csi-resizer
-      tag: v2.2.1
+      tag: %[15]s
     snapshotter:
       repository: longhornio/csi-snapshotter
-      tag: v8.6.0
+      tag: %[16]s
     livenessProbe:
       repository: longhornio/livenessprobe
-      tag: v2.20.0
+      tag: %[17]s
 longhornUI:
   replicas: 1
 preUpgradeChecker:
@@ -1272,7 +1282,7 @@ defaultSettings:
   storageMinimalAvailablePercentage: 10
 EOF
 
-helm upgrade longhorn /mnt/longhorn/charts/longhorn-1.13.0 \
+helm upgrade longhorn /mnt/longhorn/charts/longhorn-%[18]s \
   --namespace longhorn-system \
   -f /opt/upgrade-test/values-1130.yaml --wait --timeout 10m
 
@@ -1289,10 +1299,16 @@ k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin-wind
 `, meta.Media.CSIProxyGreenImage,
 		strings.Split(meta.Media.ManagerImage, ":")[0], strings.Split(meta.Media.ManagerImage, ":")[1],
 		strings.Split(meta.Media.EngineImageA, ":")[0], strings.Split(meta.Media.EngineImageA, ":")[1],
-		strings.Split(meta.Media.InstanceManagerImage, ":")[0], strings.Split(meta.Media.InstanceManagerImage, ":")[1]))
+		strings.Split(meta.Media.InstanceManagerImage, ":")[0], strings.Split(meta.Media.InstanceManagerImage, ":")[1],
+		chartTag(t, meta.Media, "longhornio/longhorn-ui"), chartTag(t, meta.Media, "longhornio/longhorn-share-manager"),
+		chartTag(t, meta.Media, "longhornio/backing-image-manager"), chartTag(t, meta.Media, "longhornio/support-bundle-kit"),
+		chartTag(t, meta.Media, "longhornio/csi-attacher"), chartTag(t, meta.Media, "longhornio/csi-provisioner"),
+		chartTag(t, meta.Media, "longhornio/csi-node-driver-registrar"), chartTag(t, meta.Media, "longhornio/csi-resizer"),
+		chartTag(t, meta.Media, "longhornio/csi-snapshotter"), chartTag(t, meta.Media, "longhornio/livenessprobe"),
+		strings.TrimPrefix(meta.Media.LonghornVersion, "v")))
 
-	// 3. Verify zero I/O errors, zero workload restarts, automatic live engine upgrade to v1.13.0, AND Windows NTFS + ReFS RWO post-upgrade!
-	t.Log("verifying zero continuous-I/O errors, automatic live engine upgrade to v1.13.0, and Windows NTFS/ReFS volumes post-upgrade")
+	// 3. Verify zero I/O errors, zero workload restarts, automatic live engine upgrade to the forks' engine, AND Windows NTFS + ReFS RWO post-upgrade!
+	t.Log("verifying zero continuous-I/O errors, automatic live engine upgrade to " + meta.Media.LonghornVersion + ", and Windows NTFS/ReFS volumes post-upgrade")
 	h.run("linux-1", 8*time.Minute, "sh", "-ec", fmt.Sprintf(`
 for p in writer-upg-rwo writer-upg-rwx-1 writer-upg-rwx-2 writer-upg-bi; do
   restarts=$(k0s kubectl -n default get pod "$p" -o jsonpath='{.status.containerStatuses[0].restartCount}')
@@ -1303,7 +1319,7 @@ k0s kubectl -n default exec writer-upg-rwx-1 -- sh -ec 'touch /tmp/stop && test 
 k0s kubectl -n default exec writer-upg-rwx-2 -- sh -ec 'touch /tmp/stop && test ! -f /mnt/rwx/errors2.txt && [ "$(cat /mnt/rwx/seed.txt)" = "PRE_UPGRADE_RWX" ]'
 k0s kubectl -n default exec writer-upg-bi -- sh -ec '[ "$(cat /mnt/bi/seed.txt)" = "PRE_UPGRADE_BI" ]'
 
-# Verify concurrentAutomaticEngineUpgradePerNodeLimit=1 automatically live-upgrades attached engines to v1.13.0!
+# Verify concurrentAutomaticEngineUpgradePerNodeLimit=1 automatically live-upgrades attached engines to the forks' engine image!
 for pvc in pvc-upg-rwo pvc-upg-rwx pvc-upg-bi; do
   vol=$(k0s kubectl -n default get pvc "$pvc" -o jsonpath='{.spec.volumeName}')
   for i in $(seq 1 120); do
