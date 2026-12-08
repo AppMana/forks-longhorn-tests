@@ -22,7 +22,7 @@ test-contracts:
 
 media:
 	@mkdir -p "$(LABCONTAINERS_MEDIA_DIR)"
-	$(PYTHON) package_media.py --repos-root "$(LONGHORN_REPOS_ROOT)" --output-iso "$(LABCONTAINERS_LONGHORN_MEDIA)"
+	$(PYTHON) package_media.py --repos-root "$(LONGHORN_REPOS_ROOT)" --output-iso "$(LABCONTAINERS_LONGHORN_MEDIA)" $(if $(LABCONTAINERS_MEDIA_EXTRA_DIR),--extra-dir "$(LABCONTAINERS_MEDIA_EXTRA_DIR)")
 
 provision:
 	@test -n "$(LABCONTAINERS_CALICO_MEDIA)" || (echo "LABCONTAINERS_CALICO_MEDIA is required" >&2; exit 1)

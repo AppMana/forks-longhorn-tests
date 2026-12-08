@@ -327,6 +327,18 @@ def main() -> None:
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
 
+        for out_name, pkg_repo, pkg in (
+            ("manager_controller_windows.test.exe", mgr_repo, "./controller"),
+            ("manager_monitor_windows.test.exe", mgr_repo, "./controller/monitor"),
+            ("commonlibs_ns_windows.test.exe", repos / "forks-go-common-libs", "./ns"),
+            ("commonlibs_sys_windows.test.exe", repos / "forks-go-common-libs", "./sys"),
+        ):
+            run(
+                ["go", "test", "-mod=vendor", "-c", "-o", str(stage / out_name), pkg],
+                cwd=pkg_repo,
+                env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
+            )
+
         for suffix, commit_id in (("a", "lab1130a0001"), ("b", "lab1130b0002")):
             eng_ldflags = f"-X main.Version={version} -X main.GitCommit={commit_id}"
             run(
@@ -357,6 +369,10 @@ def main() -> None:
                 stage / "sparse_windows.test.exe",
                 stage / "replica_windows.test.exe",
                 stage / "backupstore_windows.test.exe",
+                stage / "manager_controller_windows.test.exe",
+                stage / "manager_monitor_windows.test.exe",
+                stage / "commonlibs_ns_windows.test.exe",
+                stage / "commonlibs_sys_windows.test.exe",
                 bins / "longhorn-a.exe",
                 bins / "longhorn-b.exe",
                 bins / "longhorn-instance-manager.exe",

@@ -19,6 +19,10 @@ var windowsGoToolchainBinaries = []string{
 	"sparse_windows.test.exe",
 	"replica_windows.test.exe",
 	"backupstore_windows.test.exe",
+	"manager_controller_windows.test.exe",
+	"manager_monitor_windows.test.exe",
+	"commonlibs_ns_windows.test.exe",
+	"commonlibs_sys_windows.test.exe",
 	"longhorn-a.exe",
 	"longhorn-b.exe",
 	"longhorn-instance-manager.exe",
@@ -83,6 +87,10 @@ var windowsNativeUnitTests = []struct {
 	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
 	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"Backupstore", "backupstore_windows.test.exe", []string{"-test.v"}},
+	{"ManagerController", "manager_controller_windows.test.exe", []string{"-test.v", "-check.v"}},
+	{"ManagerMonitor", "manager_monitor_windows.test.exe", []string{"-test.v"}},
+	{"CommonLibsNs", "commonlibs_ns_windows.test.exe", []string{"-test.v", "-check.v"}},
+	{"CommonLibsSys", "commonlibs_sys_windows.test.exe", []string{"-test.v", "-check.v"}},
 }
 
 // windowsNativeUnitVolumes are the system NTFS volume, which allocates
@@ -124,6 +132,11 @@ var windowsNativeUnitRedBaselines = []struct {
 	{`extra\sparse_windows_created_base.test.exe`, "sparse_windows_created_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestOpenTruncateEmptiesTheLayer", "--- FAIL: TestRecreatedRestoreTargetIsAdopted"}, nil},
 	{`extra\sparse_windows_created_base.test.exe`, "sparse_windows_created_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestNewLayerIsEmptyAtAnySize"}, []string{"NTFS"}},
 	{`extra\replica_windows_created_base.test.exe`, "replica_windows_created_base.test.exe", []string{"-test.v"}, []string{"replica_test.go:112: TestSuite.TestSnapshot", "replica_test.go:1203: TestSuite.TestForceRemoveDiffDisk"}, []string{"NTFS"}},
+	// Before system backups were archived with archive/zip: the Windows
+	// manager image has no zip or unzip binaries.
+	{`extra\manager_controller_windows_base.test.exe`, "manager_controller_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestSystemBackupArchiveRoundTripsWithoutZipBinaries", "--- FAIL: TestUnpackSystemBackupMadeByZipBinary"}, []string{"NTFS"}},
+	// Before RunFunc went through NewJoiner on Windows.
+	{`extra\commonlibs_ns_windows_base.test.exe`, "commonlibs_ns_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRunFuncUsesNewJoiner"}, []string{"NTFS"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an
