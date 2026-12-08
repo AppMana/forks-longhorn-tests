@@ -451,7 +451,8 @@ func TestRobotRunsGracefullyInOwnReportDir(t *testing.T) {
 	cmd := robotCommand("Mixed", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
 	for _, want := range []string{
 		"exec -n default " + RobotRunnerPod + " --",
-		"timeout --signal=INT --kill-after=120 1800 ./run.sh -d /tmp/test-report/Mixed ",
+		"timeout --preserve-status --signal=INT --kill-after=240 1800 ./run.sh -d /tmp/test-report/Mixed ",
+		"sleep 1920 & s=$!; wait $s; kill -s INT -- -$t;",
 		" -v KUBELET_ROOT_DIR:" + K0sLinuxKubeletRoot + " ",
 		`"Test Linux Engine With Linux And Windows Replicas"`,
 		">/tmp/test-report/Mixed/console.log",

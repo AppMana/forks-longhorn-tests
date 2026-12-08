@@ -150,18 +150,36 @@ func robotStageBudget() time.Duration {
 	return (worst+time.Hour-1)/time.Hour*time.Hour + time.Hour
 }
 
+// robotStopGrace is how long Robot gets after a SIGINT to stop before the
+// next signal. Robot stops gracefully on the first SIGINT only if the running
+// keyword lets the ExecutionFailed it raises through; e2e library retry loops
+// that catch Exception swallow it and keep waiting. The second SIGINT raises
+// SystemExit, which they do not catch. SIGKILL follows a grace later.
+const robotStopGrace = 120 * time.Second
+
 // robotCommand runs one Robot invocation inside the runner Pod with its own
 // report directory. Robot gets SIGINT at the deadline so it stops gracefully
 // and still writes output.xml; the console log is kept in the report.
 func robotCommand(name, topology string, duration time.Duration, robotArgs ...string) string {
+	return fmt.Sprintf(`k0s kubectl exec -n default %s -- sh -c '%s'`,
+		RobotRunnerPod, robotScript("/tmp/test-report/"+name, topology, duration, robotStopGrace, robotArgs...))
+}
+
+// robotScript is the shell script robotCommand runs in the runner Pod. It
+// contains no single quotes, so robotCommand can wrap it in them.
+func robotScript(dir, topology string, duration, grace time.Duration, robotArgs ...string) string {
 	quoted := make([]string, 0, len(robotArgs))
 	for _, a := range robotArgs {
 		quoted = append(quoted, shellQuote(a))
 	}
-	dir := "/tmp/test-report/" + name
+	// timeout(1) runs run.sh in its own process group, led by timeout, and
+	// ignores SIGINT itself once it has sent the first one, so the second
+	// SIGINT goes to that group.
 	return fmt.Sprintf(
-		`k0s kubectl exec -n default %s -- sh -c 'rm -rf %s && mkdir -p %s && LONGHORN_TEST_TOPOLOGY=%s timeout --signal=INT --kill-after=120 %d ./run.sh -d %s -v KUBELET_ROOT_DIR:%s %s >%s/console.log 2>&1; rc=$?; tail -n 200 %s/console.log; exit $rc'`,
-		RobotRunnerPod, dir, dir, topology, int(duration.Seconds()), dir, K0sLinuxKubeletRoot, strings.Join(quoted, " "), dir, dir,
+		`rm -rf %[1]s && mkdir -p %[1]s && { LONGHORN_TEST_TOPOLOGY=%[2]s timeout --preserve-status --signal=INT --kill-after=%[3]d %[4]d ./run.sh -d %[1]s -v KUBELET_ROOT_DIR:%[5]s %[6]s >%[1]s/console.log 2>&1 & t=$!; `+
+			`{ trap "kill \$s 2>/dev/null; exit 0" TERM; sleep %[7]d & s=$!; wait $s; kill -s INT -- -$t; } >/dev/null 2>&1 & w=$!; `+
+			`wait $t; rc=$?; kill $w 2>/dev/null; wait $w; }; tail -n 200 %[1]s/console.log; exit $rc`,
+		dir, topology, int(2*grace.Seconds()), int(duration.Seconds()), K0sLinuxKubeletRoot, strings.Join(quoted, " "), int((duration + grace).Seconds()),
 	)
 }
 
@@ -171,12 +189,14 @@ func shellQuote(s string) string {
 
 func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession, name, topology string, duration time.Duration, robotArgs ...string) {
 	t.Helper()
+	start := time.Now()
 	r := h.execRaw("linux-1", duration+robotExecMargin, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
 	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())
 	dir := "/tmp/test-report/" + name
 	saveSuiteReport(t, h, meta.StateDir, "robot", "cat "+dir+"/output.xml", name+"-output.xml")
 	saveSuiteReport(t, h, meta.StateDir, "robot", "cat "+dir+"/console.log", name+"-console.log")
 	if r.GetExitCode() != 0 {
+		collectSuiteEvidence(h, meta.StateDir, name, start)
 		t.Fatalf("robot %s (%s) %v failed with exit %d", name, topology, robotArgs, r.GetExitCode())
 	}
 }
