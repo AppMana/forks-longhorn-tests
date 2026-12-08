@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -948,5 +949,34 @@ func TestWindowsReplicaDiskIsTheDefaultNTFSDataPath(t *testing.T) {
 	}
 	if !strings.HasSuffix(MultiNodeTopologyRevision, "-ntfs-datapath") {
 		t.Errorf("the Windows disks changed; MultiNodeTopologyRevision %q must change so checkpoints with the dedicated ReFS disk are not restored", MultiNodeTopologyRevision)
+	}
+}
+
+// TestWindowsAddonUpstreamImagesMatchChart keeps the Windows add-on on the
+// upstream images the forks' chart ships. The lab imports only the chart's
+// images, and the add-on's Windows managers create share managers, backing
+// image managers and support bundles from the images it names.
+func TestWindowsAddonUpstreamImagesMatchChart(t *testing.T) {
+	longhornRepo := siblingRepo(t, "LONGHORN_REPO", "forks-longhorn")
+	list, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-images.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shipped := map[string]bool{}
+	for _, img := range strings.Fields(string(list)) {
+		shipped[img] = true
+	}
+	raw, err := os.ReadFile(filepath.Join(longhornRepo, "deploy", "longhorn-windows-v1.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := regexp.MustCompile(`longhornio/(longhorn-share-manager|backing-image-manager|support-bundle-kit|longhorn-ui|longhorn-manager|longhorn-engine|longhorn-instance-manager):[A-Za-z0-9_.-]+`).FindAllString(string(raw), -1)
+	if len(named) == 0 {
+		t.Fatal("deploy/longhorn-windows-v1.yaml names no upstream Longhorn images")
+	}
+	for _, img := range named {
+		if !shipped[img] {
+			t.Errorf("deploy/longhorn-windows-v1.yaml names %s, which deploy/longhorn-images.txt does not ship", img)
+		}
 	}
 }
