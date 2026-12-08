@@ -138,38 +138,16 @@ ip link set br0 up
 
 func (h *labExecHelper) syncAllClocks() {
 	h.t.Helper()
+	nodes := append(slices.Clone(MultiNodeLinuxNames), MultiNodeWindowsNames...)
 	var wg sync.WaitGroup
-	errs := make(chan error, 5)
-	for _, ln := range MultiNodeLinuxNames {
-		ln := ln
+	errs := make(chan error, len(nodes))
+	for _, node := range nodes {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			deadline := time.Now().Add(3 * time.Minute)
-			for time.Now().Before(deadline) {
-				nowUTC := time.Now().UTC().Format(time.RFC3339)
-				if r := h.execRaw(ln, 20*time.Second, "date", "-u", "-s", nowUTC); r.GetExitCode() == 0 {
-					return
-				}
-				time.Sleep(2 * time.Second)
+			if err := h.setGuestClock(node, 4*time.Minute); err != nil {
+				errs <- err
 			}
-			errs <- fmt.Errorf("timed out syncing clock on %s", ln)
-		}()
-	}
-	for _, wn := range MultiNodeWindowsNames {
-		wn := wn
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			deadline := time.Now().Add(4 * time.Minute)
-			for time.Now().Before(deadline) {
-				nowWin := time.Now().UTC().Format(time.RFC3339)
-				if r := h.execRaw(wn, 30*time.Second, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, nowWin))...); r.GetExitCode() == 0 {
-					return
-				}
-				time.Sleep(2 * time.Second)
-			}
-			errs <- fmt.Errorf("timed out syncing clock on %s", wn)
 		}()
 	}
 	wg.Wait()
@@ -177,6 +155,7 @@ func (h *labExecHelper) syncAllClocks() {
 	for err := range errs {
 		h.t.Fatal(err)
 	}
+	h.waitNodeClocksSynced(nodes, "after start")
 }
 
 func (h *labExecHelper) checkpointAllVMs(dir string, labels map[string]string) {
@@ -442,13 +421,7 @@ func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
 					opErr = h.lab.Node(req.Node).Start(pctx)
 					if opErr == nil {
 						h.ensureSwitchBridge()
-						now := time.Now().UTC().Format(time.RFC3339)
-						if strings.HasPrefix(req.Node, "windows") {
-							h.waitCmd(req.Node, 4*time.Minute, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, now))...)
-						} else {
-							h.waitCmd(req.Node, 3*time.Minute, "date", "-u", "-s", now)
-							h.run(req.Node, 30*time.Second, "/usr/local/sbin/lab-net-up.sh")
-						}
+						opErr = h.resyncStartedNode(req.Node)
 					}
 				case "reboot_node":
 					opErr = h.lab.Node(req.Node).PowerOff(pctx)
@@ -460,13 +433,7 @@ func (h *labExecHelper) startHostControlPoller() context.CancelFunc {
 					}
 					if opErr == nil {
 						h.ensureSwitchBridge()
-						now := time.Now().UTC().Format(time.RFC3339)
-						if strings.HasPrefix(req.Node, "windows") {
-							h.waitCmd(req.Node, 4*time.Minute, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, now))...)
-						} else {
-							h.waitCmd(req.Node, 3*time.Minute, "date", "-u", "-s", now)
-							h.run(req.Node, 30*time.Second, "/usr/local/sbin/lab-net-up.sh")
-						}
+						opErr = h.resyncStartedNode(req.Node)
 					}
 				default:
 					opErr = fmt.Errorf("unsupported hostctl action %q", req.Action)
@@ -694,20 +661,10 @@ k0s ctr --namespace=k8s.io images ls -q | grep -q '^quay.io/k0sproject/pause@sha
 rm -f /var/lib/k0s/images/*.tar
 `
 
-func provisionColdMultiNodeBaseCluster(t *testing.T, ctx context.Context, h *labExecHelper, rtSpec runtimeInputSpec, rtTx, rtCfg []byte) multiNodeMediaMetadata {
-	t.Helper()
-	t.Log("cold-provisioning 3 Ubuntu 24.04 VMs + 2 Windows Server 2022 VMs in parallel")
-
-	// 1. Bootstrap all 3 Linux VMs in parallel (persistent fstab + lab-net-up.service + open-iscsi/nfs/cryptsetup/xfsprogs)
-	var linuxWG sync.WaitGroup
-	linuxErrs := make(chan error, len(MultiNodeLinuxNames))
-	for _, ln := range MultiNodeLinuxNames {
-		ln := ln
-		nodeIP := MultiNodeIPs[ln]
-		linuxWG.Add(1)
-		go func() {
-			defer linuxWG.Done()
-			script := fmt.Sprintf(`
+// linuxBootstrapScript prepares a Linux guest: its disks, the isolated data
+// plane network, the media's packages, its time source and k0s.
+func linuxBootstrapScript(ln, nodeIP string) string {
+	script := fmt.Sprintf(`
 set -eu
 hostnamectl set-hostname %s
 mkfs.ext4 -F /dev/disk/by-id/virtio-lc-%s
@@ -756,18 +713,38 @@ systemctl daemon-reload
 systemctl enable --now lab-net-up.service
 test -z "$(ip -4 route show default)"
 
+apt-get purge -y systemd-timesyncd
 dpkg -i /mnt/longhorn/debs/*.deb || apt-get -f install -y --no-download || true
+command -v chronyd >/dev/null
 echo "InitiatorName=iqn.2026-12.io.longhorn:%s" >/etc/iscsi/initiatorname.iscsi
 systemctl enable --now iscsid open-iscsi 2>/dev/null || systemctl enable --now iscsid
 install -m 0755 /mnt/qualification/k0s /usr/local/bin/k0s
 mkdir -p /var/lib/k0s/images
 cp /mnt/qualification/linux-*.tar /var/lib/k0s/images/
 `, ln, LinuxStateDiskName, LinuxDataDiskName, LinuxExtraDiskName,
-				LinuxStateDiskName, LinuxDataDiskName, LinuxExtraDiskName,
-				nodeIP, ServiceCIDR, ln)
-			if slices.Contains(LinuxWorkerNames, ln) {
-				script += linuxV2DataEngineHostScript
-			}
+		LinuxStateDiskName, LinuxDataDiskName, LinuxExtraDiskName,
+		nodeIP, ServiceCIDR, ln)
+	script += linuxTimeSourceScript(ln)
+	if slices.Contains(LinuxWorkerNames, ln) {
+		script += linuxV2DataEngineHostScript
+	}
+	return script
+}
+
+func provisionColdMultiNodeBaseCluster(t *testing.T, ctx context.Context, h *labExecHelper, rtSpec runtimeInputSpec, rtTx, rtCfg []byte) multiNodeMediaMetadata {
+	t.Helper()
+	t.Log("cold-provisioning 3 Ubuntu 24.04 VMs + 2 Windows Server 2022 VMs in parallel")
+
+	// 1. Bootstrap all 3 Linux VMs in parallel (persistent fstab + lab-net-up.service + open-iscsi/nfs/cryptsetup/xfsprogs)
+	var linuxWG sync.WaitGroup
+	linuxErrs := make(chan error, len(MultiNodeLinuxNames))
+	for _, ln := range MultiNodeLinuxNames {
+		ln := ln
+		nodeIP := MultiNodeIPs[ln]
+		linuxWG.Add(1)
+		go func() {
+			defer linuxWG.Done()
+			script := linuxBootstrapScript(ln, nodeIP)
 
 			for attempt := 0; attempt < 40; attempt++ {
 				r := h.execRaw(ln, 30*time.Second, "sh", "-ec", "test -b /dev/disk/by-label/LCQUAL && test -b /dev/disk/by-label/LCLH")
@@ -1463,7 +1440,7 @@ Copy-Item ($media+'k0s.exe') C:\LabQualification\k0s.exe -Force
 foreach ($name in @('windows-cni.tar','windows-node.tar','windows-pause.tar','windows-proxy.tar')) {
   Copy-Item ($media+$name) C:\var\lib\k0s\images\ -Force
 }
-`, now, winIP) + windowsClusterDNSScript(dns)
+`, now, winIP) + windowsTimeSourceScript() + windowsClusterDNSScript(dns)
 }
 
 // windowsClusterDNSScript installs the NRPT rule that forwards .cluster.local

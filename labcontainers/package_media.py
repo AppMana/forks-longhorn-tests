@@ -443,7 +443,7 @@ def main() -> None:
         win_archives.append(pull_win_oci_by_digest(oci_dir, "csi-proxy-v112", CSI_PROXY_V112, CSI_PROXY_V112_WIN2022_DIGEST))
         merge_oci_archives(win_archives, stage / "windows-longhorn.tar")
 
-        # 4. Stage offline Ubuntu 24.04 .debs (open-iscsi, nfs-common, cryptsetup, dmsetup, xfsprogs)
+        # 4. Stage offline Ubuntu 24.04 .debs (open-iscsi, nfs-common, cryptsetup, dmsetup, xfsprogs, chrony)
         run(
             [
                 "docker", "run", "--rm", "-v", f"{debs}:/debs",
@@ -451,7 +451,7 @@ def main() -> None:
                 "apt-get update -o APT::Update::Error-Mode=any && apt-get install -y --no-install-recommends ca-certificates "
                 f"&& apt-get update --snapshot {UBUNTU_ARCHIVE_SNAPSHOT} -o APT::Update::Error-Mode=any "
                 f"&& apt-get install -y --download-only --snapshot {UBUNTU_ARCHIVE_SNAPSHOT} -o Dir::Cache::archives=/debs "
-                "open-iscsi nfs-common cryptsetup cryptsetup-bin dmsetup xfsprogs "
+                "open-iscsi nfs-common cryptsetup cryptsetup-bin dmsetup xfsprogs chrony "
                 "&& rm -f /debs/lock /debs/partial/* 2>/dev/null || true && rmdir /debs/partial 2>/dev/null || true && chmod -R a+rX /debs",
             ]
         )

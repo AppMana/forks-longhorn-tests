@@ -14,10 +14,10 @@ LONGHORN_REPOS_ROOT ?= $(abspath $(CURDIR)/../..)
 
 export GOWORK := off
 
-.PHONY: exec test-contracts media provision test-windows-unit test-windows-unit-red test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
+.PHONY: exec test-contracts media provision test-clock test-windows-unit test-windows-unit-red test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade qualify-all clean-session
 
 test-contracts:
-	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnEachFilesystem|WindowsGoToolchainRecord|HostControlServerStartsSupervised|LabSizedForUpstreamBackupTiming|LinuxWorkersProvideV2DataEngine|WindowsWorkersOptOutOfV2DataEngine|RobotSuiteDeadlinesAndExclusions|WindowsReplicaDiskIsTheDefaultNTFSDataPath|MultiNodeNetworkIsCalicoBGPLikeProduction|MultiNodeWindowsCalicoIsAdapterWindowsBGP|BaseCheckpointKeyedOnNetwork|WindowsHostServiceProbeCoversTCPUDPAndResolver)$$' .
+	$(GO) test -v -run '^Test(LabcontainersTopologyIsolation|ManifestLinuxControlPlanePinning|CSIProxyHostProcessDropInEntrypoint|WindowsManagerFirewallReconciliation|DynamicDriverAndNodeControllerMixedOSSafety|WindowsCSIKubeletRootFromEnv|RenderWindowsV1ManifestUsesK0sKubeletRoot|ControlPlaneIsolatedFromLonghornWorkers|RobotRunsGracefullyInOwnReportDir|HelmExtractionUsesContainerdImageName|StrictLocalDrainScript|RenderWindowsV1ManifestUsesMediaImages|WindowsNodeClusterDNSRule|RustFSBackupstoreEndpointResolvesOnWindowsNodes|WindowsNativeUnitTestsRunOnEachFilesystem|WindowsGoToolchainRecord|HostControlServerStartsSupervised|LabSizedForUpstreamBackupTiming|LinuxWorkersProvideV2DataEngine|WindowsWorkersOptOutOfV2DataEngine|RobotSuiteDeadlinesAndExclusions|WindowsReplicaDiskIsTheDefaultNTFSDataPath|MultiNodeNetworkIsCalicoBGPLikeProduction|MultiNodeWindowsCalicoIsAdapterWindowsBGP|BaseCheckpointKeyedOnNetwork|WindowsHostServiceProbeCoversTCPUDPAndResolver|RobotScriptSendsSecondSIGINTBeforeKill|RobotScriptKillsRobotThatIgnoresSIGINT|RobotScriptReturnsRobotStatusBeforeDeadline|RetryWithFreshTimeUsesTheTimeOfTheSuccessfulAttempt|ClockSkew|LabNodesRunATimeSource)$$' .
 	cd ../e2e/libs && env -u KUBECONFIG $(E2E_PYTHON) -m unittest test_exclude_tests keywords.test_node_scheduling_topology keywords.test_v2_data_engine_nodes keywords.test_snapshot_size_diagnostics keywords.test_topology_keywords workload.test_workload_checksum
 
 media:
@@ -35,6 +35,10 @@ provision:
 	LABCONTAINERS_LONGHORN_MEDIA="$(LABCONTAINERS_LONGHORN_MEDIA)" \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 90m -run '^TestProvisionMultiNodeMixedCluster$$' .
+
+test-clock:
+	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
+	$(GO) test -v -timeout 40m -run '^TestMixedClusterClocksSyncedAfterPowerCycle$$' .
 
 test-windows-unit:
 	LABCONTAINERS_RUN_WINDOWS_UNIT=1 \
@@ -82,7 +86,7 @@ clean-session:
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
 	$(GO) test -v -timeout 10m -run '^TestCleanupMultiNodeMixedCluster$$' .
 
-qualify-all: test-contracts provision test-windows-unit test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade
+qualify-all: test-contracts provision test-windows-unit test-clock test-robot test-pytest test-windows-extended test-strict-local-drain test-upgrade
 
 exec:
 	@LABCONTAINERS_EXEC_NODE="$(NODE)" LABCONTAINERS_EXEC_CMD="$(CMD)" \
