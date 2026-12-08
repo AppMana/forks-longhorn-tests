@@ -261,6 +261,9 @@ func TestClockSkew(t *testing.T) {
 // w32time. Without one, guest clocks drift apart after VM restores and power
 // cycles, and Longhorn's cross-node lease and retention checks misfire.
 func TestLabNodesRunATimeSource(t *testing.T) {
+	if !strings.Contains(MultiNodeTopologyRevision, "-chrony") {
+		t.Errorf("base checkpoints from before the time source must not be restored; MultiNodeTopologyRevision %q lacks -chrony", MultiNodeTopologyRevision)
+	}
 	media, err := os.ReadFile("package_media.py")
 	if err != nil {
 		t.Fatal(err)

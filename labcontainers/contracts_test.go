@@ -822,7 +822,7 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 	if !strings.Contains(string(media), `"ubuntu:24.04"`) || !strings.Contains(string(media), "--snapshot {UBUNTU_ARCHIVE_SNAPSHOT}") || !strings.Contains(string(media), `UBUNTU_ARCHIVE_SNAPSHOT = "20261204T000000Z"`) {
 		t.Error("host .debs must come from Ubuntu 24.04 at the VM image's archive snapshot")
 	}
-	if !strings.HasSuffix(MultiNodeTopologyRevision, "-noble-k7.0.0-44-ntfs-datapath") {
+	if !strings.Contains(MultiNodeTopologyRevision, "-noble-k7.0.0-44-ntfs-datapath") {
 		t.Errorf("the Linux VM image changed; MultiNodeTopologyRevision %q must change so 5.15 checkpoints are not restored", MultiNodeTopologyRevision)
 	}
 }
@@ -947,7 +947,7 @@ func TestWindowsReplicaDiskIsTheDefaultNTFSDataPath(t *testing.T) {
 	if !strings.Contains(prep, `C:\var\lib\longhorn`) || strings.Contains(prep, "Add-PartitionAccessPath") || strings.Contains(prep, "Format-Volume") {
 		t.Errorf("Windows node preparation must create C:\\var\\lib\\longhorn on the system volume and format or mount nothing:\n%s", prep)
 	}
-	if !strings.HasSuffix(MultiNodeTopologyRevision, "-ntfs-datapath") {
+	if !strings.Contains(MultiNodeTopologyRevision, "-ntfs-datapath") {
 		t.Errorf("the Windows disks changed; MultiNodeTopologyRevision %q must change so checkpoints with the dedicated ReFS disk are not restored", MultiNodeTopologyRevision)
 	}
 }
