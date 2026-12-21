@@ -1288,6 +1288,7 @@ helm upgrade --install longhorn /mnt/longhorn/charts/longhorn-1.12.2.tgz \
 
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager --timeout=180s
 k0s kubectl -n longhorn-system rollout status deployment/longhorn-driver-deployer --timeout=180s
+for i in $(seq 1 60); do k0s kubectl -n longhorn-system get daemonset/longhorn-csi-plugin >/dev/null 2>&1 && break; sleep 2; done
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin --timeout=180s
 `, meta.Media.CSIProxyV112Image))
 
@@ -1680,6 +1681,7 @@ k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager --timeo
 k0s kubectl -n longhorn-system rollout status deployment/longhorn-global-manager --timeout=180s
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-manager-windows --timeout=180s
 k0s kubectl -n longhorn-system rollout status deployment/longhorn-driver-deployer --timeout=180s
+for i in $(seq 1 60); do k0s kubectl -n longhorn-system get daemonset/longhorn-csi-plugin >/dev/null 2>&1 && break; sleep 2; done
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin --timeout=180s
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-proxy-windows --timeout=180s
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin-windows --timeout=180s
