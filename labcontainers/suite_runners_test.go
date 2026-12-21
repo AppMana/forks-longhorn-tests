@@ -687,7 +687,12 @@ spec:
       claimName: pvc-win-bi-ntfs
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-bi-ntfs --timeout=240s
-[ "$(k0s kubectl -n default exec pod-win-bi-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\bi\winbi.txt')" = "WINDOWS_BACKING_IMAGE_NTFS_OK" ]
+for i in $(seq 1 30); do
+  winbi_val=$(k0s kubectl -n default exec pod-win-bi-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'if (Test-Path C:\mnt\bi\winbi.txt) { [Console]::Write((Get-Content -Raw C:\mnt\bi\winbi.txt).Trim()) }' | tr -d '\r')
+  [ "$winbi_val" = "WINDOWS_BACKING_IMAGE_NTFS_OK" ] && break
+  sleep 1
+done
+[ "$winbi_val" = "WINDOWS_BACKING_IMAGE_NTFS_OK" ]
 cleanup_win_bi
 trap - EXIT
 `)
@@ -761,7 +766,8 @@ spec:
       claimName: pvc-win-lifecycle
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-lifecycle --timeout=240s
-k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\state.txt', 'STATE_V1_SNAPSHOT')"
+k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "\$bytes=[Text.Encoding]::UTF8.GetBytes('STATE_V1_SNAPSHOT'); \$fs=[IO.File]::Open('C:\mnt\lh\state.txt',[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::Read); \$fs.Write(\$bytes,0,\$bytes.Length); \$fs.Flush(\$true); \$fs.Close()"
+k0s kubectl -n longhorn-system exec "$(k0s kubectl -n longhorn-system get pods -l app=longhorn-manager-windows --field-selector spec.nodeName=windows-1 -o jsonpath='{.items[0].metadata.name}')" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Volume | Where-Object { \$_.DriveType -eq 'Fixed' -and \$_.DriveLetter -ne 'C' } | ForEach-Object { Write-VolumeCache -FileSystemLabel \$_.FileSystemLabel -ErrorAction SilentlyContinue; Write-VolumeCache -ObjectId \$_.ObjectId -ErrorAction SilentlyContinue }" || true
 
 vol=$(k0s kubectl -n default get pvc pvc-win-lifecycle -o jsonpath='{.spec.volumeName}')
 
@@ -840,7 +846,7 @@ spec:
       claimName: pvc-win-cloned
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-cloned --timeout=300s
-cloned_val=$(k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+cloned_val=$(k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$cloned_val" = "STATE_V1_SNAPSHOT" ]
 
 # Overwrite live volume with STATE_V2_MUTATED, detach, revert to snap-win-v1, re-mount on windows-2, and verify STATE_V1_SNAPSHOT!
@@ -893,7 +899,7 @@ spec:
       claimName: pvc-win-lifecycle
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-reverted --timeout=240s
-rev_val=$(k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+rev_val=$(k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$rev_val" = "STATE_V1_SNAPSHOT" ]
 
 # Restore S3 backup into a brand-new Windows NTFS volume + PV/PVC and mount on windows-1!
@@ -943,7 +949,7 @@ spec:
       claimName: pvc-win-restored
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-restored --timeout=240s
-restored_val=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'")
+restored_val=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$restored_val" = "STATE_V1_SNAPSHOT" ]
 
 k0s kubectl -n default delete pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --wait=true
@@ -1002,6 +1008,13 @@ spec:
           claimName: pvc-win-failover
 EOF
 k0s kubectl -n default rollout status deployment/dep-win-failover --timeout=240s
+init_pod=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].metadata.name}')
+for i in $(seq 1 30); do
+  init_val=$(k0s kubectl -n default exec "$init_pod" -- powershell.exe -NoProfile -NonInteractive -Command "if (Test-Path 'C:\mnt\lh\ha.txt') { Get-Content -Raw 'C:\mnt\lh\ha.txt' }" | tr -d '\r\n')
+  [ "$init_val" = "HA_SURVIVED_DRAIN_AND_CRASH" ] && break
+  sleep 1
+done
+[ "$init_val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
 orig_node=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].spec.nodeName}')
 other_node="windows-2"
 [ "$orig_node" = "windows-2" ] && other_node="windows-1"
@@ -1011,7 +1024,11 @@ k0s kubectl -n default rollout status deployment/dep-win-failover --timeout=240s
 new_node=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].spec.nodeName}')
 [ "$new_node" = "$other_node" ]
 pod=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].metadata.name}')
-val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha.txt'")
+for i in $(seq 1 30); do
+  val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "if (Test-Path 'C:\mnt\lh\ha.txt') { Get-Content -Raw 'C:\mnt\lh\ha.txt' }" | tr -d '\r\n')
+  [ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ] && break
+  sleep 1
+done
 [ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
 k0s kubectl uncordon "$orig_node"
 `)
@@ -1058,7 +1075,7 @@ for i in $(seq 1 90); do
 done
 [ "$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.robustness}')" = "healthy" ]
 pod=$(k0s kubectl -n default get pods -l app=dep-win-failover -o jsonpath='{.items[0].metadata.name}')
-val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha.txt'")
+val=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha.txt'" | tr -d '\r\n')
 [ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
 k0s kubectl -n default delete deployment/dep-win-failover pvc/pvc-win-failover --wait=true
 k0s kubectl delete sc lh-win-ntfs-ha --ignore-not-found
@@ -1726,8 +1743,14 @@ spec:
       claimName: pvc-postupg-refs
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-postupg-ntfs pod/pod-postupg-refs --timeout=300s
-[ "$(k0s kubectl -n default exec pod-postupg-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\lh\ok.txt')" = "POST_UPGRADE_NTFS_OK" ]
-[ "$(k0s kubectl -n default exec pod-postupg-refs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\lh\ok.txt')" = "POST_UPGRADE_REFS_OK" ]
+for i in $(seq 1 30); do
+  ntfs_ok=$(k0s kubectl -n default exec pod-postupg-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'if (Test-Path C:\mnt\lh\ok.txt) { Get-Content -Raw C:\mnt\lh\ok.txt }' | tr -d '\r\n')
+  refs_ok=$(k0s kubectl -n default exec pod-postupg-refs -- powershell.exe -NoProfile -NonInteractive -Command 'if (Test-Path C:\mnt\lh\ok.txt) { Get-Content -Raw C:\mnt\lh\ok.txt }' | tr -d '\r\n')
+  [ "$ntfs_ok" = "POST_UPGRADE_NTFS_OK" ] && [ "$refs_ok" = "POST_UPGRADE_REFS_OK" ] && break
+  sleep 1
+done
+[ "$ntfs_ok" = "POST_UPGRADE_NTFS_OK" ]
+[ "$refs_ok" = "POST_UPGRADE_REFS_OK" ]
 `, meta.Media.EngineImageA, meta.Media.EngineImageA))
 }
 
