@@ -252,9 +252,30 @@ sys.exit(1)
 // clears the PCI/virtio-serial state cleanly.
 var switchBridgeMu sync.Mutex
 
+// prepareWindowsForQGARetry uses an already-running HostProcess pod on vm (when
+// kubelet :10250 is up) to disable Windows Recovery Environment (WinRE)
+// Automatic Repair before a hard power-cycle—otherwise two consecutive hard
+// power-offs cause bootmgr to enter WinRE's interactive recovery screen—and
+// attempts an in-place QEMU-GA service restart first.
+func (h *labExecHelper) prepareWindowsForQGARetry(vm string) {
+	script := fmt.Sprintf(`P=$(k0s kubectl get pods -A --field-selector spec.nodeName=%s,status.phase=Running -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}' | grep -E '/(longhorn-manager-windows|calico-node-windows|kube-proxy-windows)' | head -1)
+[ -n "$P" ] || exit 0
+k0s kubectl -n "${P%%%%/*}" exec "${P#*/}" -- cmd.exe /c "bcdedit /set {default} recoveryenabled No & bcdedit /set {default} bootstatuspolicy IgnoreAllFailures" >/dev/null 2>&1 || true
+k0s kubectl -n "${P%%%%/*}" exec "${P#*/}" -- powershell.exe -NoProfile -NonInteractive -Command "Restart-Service QEMU-GA -Force -ErrorAction SilentlyContinue" >/dev/null 2>&1 || true
+`, vm)
+	_ = h.execRaw(MultiNodeLinuxNames[0], 25*time.Second, "bash", "-c", script)
+}
+
+func (h *labExecHelper) disableWindowsBootRecovery() {
+	h.t.Helper()
+	for _, wn := range MultiNodeWindowsNames {
+		_ = h.execRaw(wn, 30*time.Second, "cmd.exe", "/c", "bcdedit /set {default} recoveryenabled No & bcdedit /set {default} bootstatuspolicy IgnoreAllFailures")
+	}
+}
+
 func (h *labExecHelper) waitWindowsAgentReady(vm, when string) error {
 	h.t.Helper()
-	const maxAttempts = 3
+	const maxAttempts = 4
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		h.waitWindowsBootedBeforeQGA(vm, windowsAgentBoot)
 		deadline := time.Now().Add(35 * time.Second)
@@ -263,6 +284,10 @@ func (h *labExecHelper) waitWindowsAgentReady(vm, when string) error {
 				return nil
 			}
 			time.Sleep(3 * time.Second)
+		}
+		h.prepareWindowsForQGARetry(vm)
+		if r := h.execRaw(vm, 15*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
+			return nil
 		}
 		if attempt == maxAttempts {
 			break
@@ -716,6 +741,7 @@ func TestProvisionMultiNodeMixedCluster(t *testing.T) {
 	h.assertWindowsHyperV()
 
 	installLonghornV1130AndTestInfra(t, h, media)
+	h.disableWindowsBootRecovery()
 
 	t.Log("saving lh-1130-ready checkpoint across all 5 VMs")
 	h.checkpointAllVMs(lh1130CheckpointDir, checkpointLabels("lh-1130-ready", network))
