@@ -201,7 +201,9 @@ func (h *labExecHelper) resyncStartedNode(node string) error {
 	h.t.Helper()
 	within := 3 * time.Minute
 	if strings.HasPrefix(node, "windows") {
-		h.waitWindowsBootedBeforeQGA(node, windowsAgentBoot)
+		if err := h.waitWindowsAgentReady(node, "after power-on"); err != nil {
+			return err
+		}
 		within = 2 * time.Minute
 	}
 	if err := h.setGuestClock(node, within); err != nil {

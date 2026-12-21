@@ -245,6 +245,43 @@ sys.exit(1)
 	}
 }
 
+// waitWindowsAgentReady waits for a freshly started Windows VM to finish
+// booting its services (:10250) and answer on its QGA virtio-serial channel.
+// If launch.py's bootstrap_spin races with vioserial.sys PnP startup after a
+// hard power-off and leaves qemu-ga stuck in an IRP, power-cycling the VM
+// clears the PCI/virtio-serial state cleanly.
+var switchBridgeMu sync.Mutex
+
+func (h *labExecHelper) waitWindowsAgentReady(vm, when string) error {
+	h.t.Helper()
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		h.waitWindowsBootedBeforeQGA(vm, windowsAgentBoot)
+		deadline := time.Now().Add(35 * time.Second)
+		for time.Now().Before(deadline) {
+			if r := h.execRaw(vm, 15*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
+				return nil
+			}
+			time.Sleep(3 * time.Second)
+		}
+		if attempt == maxAttempts {
+			break
+		}
+		h.t.Logf("warning: %s guest agent silent after boot (%s, attempt %d/%d); power-cycling %s to clear vioserial race", vm, when, attempt, maxAttempts, vm)
+		if err := h.lab.Node(vm).PowerOff(h.ctx); err != nil {
+			return fmt.Errorf("power off %s on QGA retry %d: %w", vm, attempt, err)
+		}
+		if err := h.lab.Node(vm).Start(h.ctx); err != nil {
+			return fmt.Errorf("start %s on QGA retry %d: %w", vm, attempt, err)
+		}
+		switchBridgeMu.Lock()
+		h.ensureSwitchBridge()
+		switchBridgeMu.Unlock()
+	}
+	h.windowsAgentEvidence(vm)
+	return fmt.Errorf("%s guest agent silent %s %s", vm, windowsAgentBoot, when)
+}
+
 // startAllVMs starts the powered-off VMs and waits for every Windows guest
 // agent to answer. A guest whose agent stays silent fails the lab, with the
 // container's and the guest's view of the agent channel recorded first.
@@ -275,18 +312,9 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if slices.Contains(vms, "linux-1") {
-				h.waitWindowsBootedBeforeQGA(vm, windowsAgentBoot)
+			if err := h.waitWindowsAgentReady(vm, when); err != nil {
+				errs <- err
 			}
-			deadline := time.Now().Add(90 * time.Second)
-			for time.Now().Before(deadline) {
-				if r := h.execRaw(vm, 30*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
-					return
-				}
-				time.Sleep(5 * time.Second)
-			}
-			h.windowsAgentEvidence(vm)
-			errs <- fmt.Errorf("%s guest agent silent %s %s", vm, windowsAgentBoot, when)
 		}()
 	}
 	wg.Wait()

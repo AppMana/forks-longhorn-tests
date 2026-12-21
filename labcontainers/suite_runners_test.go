@@ -1005,7 +1005,9 @@ k0s kubectl uncordon "$orig_node"
 			t.Fatalf("linux-2 Start after Crash: %v", err)
 		}
 		h.ensureSwitchBridge()
-		h.waitCmd("linux-2", 3*time.Minute, "date", "-u", "-s", time.Now().UTC().Format(time.RFC3339))
+		if err := h.resyncStartedNode("linux-2"); err != nil {
+			t.Fatalf("linux-2 resync after Crash: %v", err)
+		}
 
 		// Abrupt KVM Crash of idle Windows node and recovery to Healthy!
 		activeWinNode := strings.TrimSpace(string(h.run("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pods", "-l", "app=dep-win-failover", "-o", "jsonpath={.items[0].spec.nodeName}")))
@@ -1021,8 +1023,9 @@ k0s kubectl uncordon "$orig_node"
 			t.Fatalf("%s Start after Crash: %v", crashWinNode, err)
 		}
 		h.ensureSwitchBridge()
-		h.waitWindowsBootedBeforeQGA(crashWinNode, windowsAgentBoot)
-		h.waitCmd(crashWinNode, 2*time.Minute, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, time.Now().UTC().Format(time.RFC3339)))...)
+		if err := h.resyncStartedNode(crashWinNode); err != nil {
+			t.Fatalf("%s resync after Crash: %v", crashWinNode, err)
+		}
 		h.waitAllK8sNodesReady(5 * time.Minute)
 		waitLonghornAllNodesAndRunnerReady(t, h)
 
