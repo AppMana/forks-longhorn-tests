@@ -1540,7 +1540,7 @@ spec:
   - name: reader
     image: docker.io/library/alpine:3.20
     imagePullPolicy: Never
-    command: ["sh", "-c", "while [ ! -f /tmp/stop ]; do cat /mnt/rwx/seed.txt >/dev/null || echo ERR >>/mnt/rwx/errors2.txt; sleep 0.3; done; sleep 3600"]
+    command: ["sh", "-c", "while [ ! -f /mnt/rwx/seed.txt ] && [ ! -f /tmp/stop ]; do sleep 0.2; done; while [ ! -f /tmp/stop ]; do cat /mnt/rwx/seed.txt >/dev/null || echo ERR >>/mnt/rwx/errors2.txt; sleep 0.3; done; sleep 3600"]
     volumeMounts:
     - name: vol
       mountPath: /mnt/rwx
@@ -1571,6 +1571,7 @@ spec:
       claimName: pvc-upg-bi
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/writer-upg-rwo pod/writer-upg-rwx-1 pod/writer-upg-rwx-2 pod/writer-upg-bi --timeout=300s
+k0s kubectl -n default exec writer-upg-rwx-2 -- sh -ec 'for i in $(seq 1 50); do [ -f /mnt/rwx/seed.txt ] && exit 0; sleep 0.2; done; exit 1'
 `, meta.Media.E2ERunnerImage))
 
 	// 2. Perform live Helm upgrade from v1.12.2 to the forks' build + kube-system/csi-proxy upgrade + Windows V1 add-on rollout!
@@ -1729,32 +1730,8 @@ for pvc in pvc-upg-rwo pvc-upg-rwx pvc-upg-bi; do
   [ "$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$vol" -o jsonpath='{.status.currentImage}')" = "%s" ]
 done
 
-# Provision post-upgrade Windows NTFS and ReFS volumes on windows-1 & windows-2!
+# Provision post-upgrade Windows NTFS and ReFS volumes on windows-1 & windows-2 using longhorn-windows-v1.yaml StorageClasses!
 cat <<'EOF' | k0s kubectl apply -f -
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata:
-  name: longhorn-windows-ntfs
-provisioner: driver.longhorn.io
-reclaimPolicy: Delete
-volumeBindingMode: Immediate
-parameters:
-  numberOfReplicas: "2"
-  dataEngine: "v1"
-  fsType: "ntfs"
----
-apiVersion: storage.k8s.io/v1
-kind: StorageClass
-metadata:
-  name: longhorn-windows-refs
-provisioner: driver.longhorn.io
-reclaimPolicy: Delete
-volumeBindingMode: Immediate
-parameters:
-  numberOfReplicas: "2"
-  dataEngine: "v1"
-  fsType: "refs"
----
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
