@@ -10,7 +10,22 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	labv1 "github.com/appmana/labcontainers/api/v1"
 )
+
+func (h *labExecHelper) execPSWithSpawnRetry(nodeName string, timeout time.Duration, script string) *labv1.ExecResponse {
+	h.t.Helper()
+	args := h.psArgs(script)
+	for attempt := 0; ; attempt++ {
+		r := h.execRaw(nodeName, timeout, args...)
+		if r.GetExitCode() != 128 || len(r.GetStdout()) != 0 || len(r.GetStderr()) != 0 || attempt >= 2 {
+			return r
+		}
+		h.t.Logf("retrying transient Windows CreateProcess exit 128 on %s (attempt %d)", nodeName, attempt+1)
+		time.Sleep(2 * time.Second)
+	}
+}
 
 // windowsGoToolchainBinaries are the Windows binaries package_media.py
 // records in go-toolchain.txt: the native unit tests and the engine and
@@ -252,7 +267,7 @@ Get-Content -Raw ((Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\go-toolcha
 		for _, v := range windowsNativeUnitVolumes {
 			t.Run(u.Name+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
-				r := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(u.Binary, u.Binary, u.Args, v.Dir))...)
+				r := h.execPSWithSpawnRetry(MultiNodeWindowsNames[0], 15*time.Minute, windowsNativeUnitScript(u.Binary, u.Binary, u.Args, v.Dir))
 				t.Logf("%s on %s output:\n%s\n%s", u.Binary, v.Dir, r.GetStdout(), r.GetStderr())
 				if r.GetExitCode() != 0 {
 					t.Fatalf("%s on %s failed with exit %d", u.Binary, v.Dir, r.GetExitCode())
@@ -278,7 +293,7 @@ func TestMixedClusterWindowsNativeUnitRedBaseline(t *testing.T) {
 			}
 			t.Run(r.Binary+"/"+v.Name, func(t *testing.T) {
 				h := h.forT(t)
-				res := h.execRaw(MultiNodeWindowsNames[0], 15*time.Minute, h.psArgs(windowsNativeUnitScript(r.Src, r.Binary, r.Args, v.Dir))...)
+				res := h.execPSWithSpawnRetry(MultiNodeWindowsNames[0], 15*time.Minute, windowsNativeUnitScript(r.Src, r.Binary, r.Args, v.Dir))
 				out := string(res.GetStdout())
 				t.Logf("%s on %s exited %d, output:\n%s\n%s", r.Binary, v.Dir, res.GetExitCode(), out, res.GetStderr())
 				if res.GetExitCode() == 0 {
