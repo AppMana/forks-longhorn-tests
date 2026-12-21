@@ -23,6 +23,7 @@ var windowsGoToolchainBinaries = []string{
 	"backupstore_windows.test.exe",
 	"manager_controller_windows.test.exe",
 	"manager_monitor_windows.test.exe",
+	"manager_windowscsi_windows.test.exe",
 	"commonlibs_ns_windows.test.exe",
 	"commonlibs_sys_windows.test.exe",
 	"longhorn-a.exe",
@@ -94,6 +95,7 @@ var windowsNativeUnitTests = []struct {
 	{"Backupstore", "backupstore_windows.test.exe", []string{"-test.v"}},
 	{"ManagerController", "manager_controller_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"ManagerMonitor", "manager_monitor_windows.test.exe", []string{"-test.v"}},
+	{"ManagerWindowsCSI", "manager_windowscsi_windows.test.exe", []string{"-test.v"}},
 	{"CommonLibsNs", "commonlibs_ns_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"CommonLibsSys", "commonlibs_sys_windows.test.exe", []string{"-test.v", "-check.v"}},
 }
@@ -142,6 +144,8 @@ var windowsNativeUnitRedBaselines = []struct {
 	{`extra\manager_controller_windows_base.test.exe`, "manager_controller_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestSystemBackupArchiveRoundTripsWithoutZipBinaries", "--- FAIL: TestUnpackSystemBackupMadeByZipBinary"}, []string{"NTFS"}},
 	// Before RunFunc went through NewJoiner on Windows.
 	{`extra\commonlibs_ns_windows_base.test.exe`, "commonlibs_ns_windows_base.test.exe", []string{"-test.v", "-check.v", "-test.run", "^TestRunFunc"}, []string{"--- FAIL: TestRunFuncUsesNewJoiner"}, []string{"NTFS"}},
+	// Before NodeUnstageVolume logged out local iSCSI targets even when controller detach had cleared HostId.
+	{`extra\manager_windowscsi_windows_base.test.exe`, "manager_windowscsi_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestNodeUnstageVolumeDisconnectsWhenControllerDetachingClearedHostID", "--- FAIL: TestNodeUnstageVolumeDisconnectsViaRegisteredPortalWhenVolumeAlreadyDeleted", "--- FAIL: TestNodeUnstageVolumeFailsWhenDisconnectLeavesActiveDisks"}, []string{"NTFS"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an

@@ -352,9 +352,9 @@ requests.post(f'{base}/volumes', json={
 }).raise_for_status()
 time.sleep(5)
 v_red = requests.get(f'{base}/volumes/vol-taint-red').json()
-cond_red = {c['type']: c['status'] for c in (v_red.get('conditions') or {}).values()} if isinstance(v_red.get('conditions'), dict) else {}
 win_reps = [r for r in (v_red.get('replicas') or []) if (r.get('hostId') or '').startswith('windows')]
-assert not win_reps and cond_red.get('Scheduled') == 'False', f'untagged volume spilled onto tainted Windows nodes: {v_red}'
+unsched_reps = [r for r in (v_red.get('replicas') or []) if not r.get('hostId')]
+assert not win_reps and len(unsched_reps) == 1, f'untagged volume spilled onto tainted Windows nodes: {v_red}'
 
 # Explicit nodeSelector=['windows','tolerate/windows'] schedules cleanly onto windows-1 & windows-2 (GREEN!)
 requests.post(f'{base}/volumes', json={
@@ -375,8 +375,13 @@ for _ in range(30):
     time.sleep(2)
 else:
     raise SystemExit(f'tolerated Windows volume failed to schedule: {vg}')
-requests.delete(f'{base}/volumes/vol-taint-red').raise_for_status()
-requests.delete(f'{base}/volumes/vol-taint-green').raise_for_status()
+for vname in ('vol-taint-red', 'vol-taint-green'):
+    requests.delete(f'{base}/volumes/{vname}').raise_for_status()
+for vname in ('vol-taint-red', 'vol-taint-green'):
+    for _ in range(30):
+        if requests.get(f'{base}/volumes/{vname}').status_code == 404:
+            break
+        time.sleep(1)
 "
 for wn in windows-1 windows-2; do
   k0s kubectl -n longhorn-system patch nodes.longhorn.io "$wn" --type=merge -p '{"spec":{"tags":[]}}'
@@ -692,6 +697,13 @@ trap - EXIT
 	t.Run("WindowsNTFSSnapshotRevertBackupRestoreAndClone", func(t *testing.T) {
 		h := h.forT(t)
 		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
+cleanup_win_ntfs() {
+  k0s kubectl -n default delete pod/pod-win-lifecycle pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl -n default delete pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
+}
+trap cleanup_win_ntfs EXIT
+
 # Configure Longhorn default S3 backup target pointing to in-cluster RustFS
 k0s kubectl -n longhorn-system patch backuptarget default --type=merge -p '{"spec":{"backupTargetURL":"s3://backupbucket@us-east-1/backupstore","credentialSecret":"rustfs-secret","pollInterval":"5s"}}'
 for i in $(seq 1 30); do
@@ -757,15 +769,23 @@ vol=$(k0s kubectl -n default get pvc pvc-win-lifecycle -o jsonpath='{.spec.volum
 bname=$(k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
 import requests, time
 base = 'http://longhorn-backend.longhorn-system:9500/v1'
-r = requests.post(f'{base}/volumes/${vol}?action=snapshotCreate', json={'name': 'snap-win-v1'})
+r = requests.post(f'{base}/volumes/${vol}?action=snapshotCRCreate', json={'name': 'snap-win-v1'})
 r.raise_for_status()
-r2 = requests.post(f'{base}/volumes/${vol}?action=snapshotCreate', json={'name': 'snap-win-temp'})
+r2 = requests.post(f'{base}/volumes/${vol}?action=snapshotCRCreate', json={'name': 'snap-win-temp'})
 r2.raise_for_status()
+for sname in ('snap-win-v1', 'snap-win-temp'):
+    for _ in range(30):
+        sr = requests.post(f'{base}/volumes/${vol}?action=snapshotCRGet', json={'name': sname})
+        if sr.status_code == 200 and sr.json().get('readyToUse'):
+            break
+        time.sleep(0.5)
+    else:
+        raise SystemExit(f'snapshot CR {sname} did not become readyToUse')
 # Overwrite data to V2 and take S3 backup of snap-win-v1
 rb = requests.post(f'{base}/volumes/${vol}?action=snapshotBackup', json={'name': 'snap-win-v1'})
 rb.raise_for_status()
 # Delete snap-win-temp and trigger snapshotPurge
-requests.post(f'{base}/volumes/${vol}?action=snapshotDelete', json={'name': 'snap-win-temp'}).raise_for_status()
+requests.post(f'{base}/volumes/${vol}?action=snapshotCRDelete', json={'name': 'snap-win-temp'}).raise_for_status()
 requests.post(f'{base}/volumes/${vol}?action=snapshotPurge').raise_for_status()
 for _ in range(90):
     v = requests.get(f'{base}/volumes/${vol}').json()

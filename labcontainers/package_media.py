@@ -338,6 +338,7 @@ def main() -> None:
             ("bim_util_windows.test.exe", bim_repo, "./pkg/util"),
             ("manager_controller_windows.test.exe", mgr_repo, "./controller"),
             ("manager_monitor_windows.test.exe", mgr_repo, "./controller/monitor"),
+            ("manager_windowscsi_windows.test.exe", mgr_repo, "./windowscsi"),
             ("commonlibs_ns_windows.test.exe", repos / "forks-go-common-libs", "./ns"),
             ("commonlibs_sys_windows.test.exe", repos / "forks-go-common-libs", "./sys"),
         ):
@@ -393,6 +394,7 @@ def main() -> None:
                 stage / "backupstore_windows.test.exe",
                 stage / "manager_controller_windows.test.exe",
                 stage / "manager_monitor_windows.test.exe",
+                stage / "manager_windowscsi_windows.test.exe",
                 stage / "commonlibs_ns_windows.test.exe",
                 stage / "commonlibs_sys_windows.test.exe",
                 bins / "longhorn-a.exe",
