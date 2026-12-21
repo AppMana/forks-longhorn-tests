@@ -364,12 +364,12 @@ def main() -> None:
         run(
             ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", im_ldflags, "-o", str(bins / "longhorn-instance-manager"), "."],
             cwd=im_repo,
-            env={"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64"},
+            env={"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
         run(
             ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", im_ldflags, "-o", str(bins / "longhorn-instance-manager.exe"), "."],
             cwd=im_repo,
-            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
 
         bim_ldflags = f"-X main.Version={version} -X main.GitCommit={bim_sha}"
