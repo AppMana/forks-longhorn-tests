@@ -705,6 +705,9 @@ for i in $(seq 1 30); do
   sleep 1
 done
 [ "$winbi_val" = "WINDOWS_BACKING_IMAGE_NTFS_OK" ]
+k0s kubectl -n default exec pod-win-bi-ntfs -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\bi\winbi-rw.txt', 'WINBI_RW_OK')"
+winbi_rw=$(k0s kubectl -n default exec pod-win-bi-ntfs -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\bi\winbi-rw.txt'" | tr -d '\r\n')
+[ "$winbi_rw" = "WINBI_RW_OK" ]
 cleanup_win_bi
 trap - EXIT
 `)
@@ -713,7 +716,7 @@ trap - EXIT
 	// 2. Windows NTFS Snapshot Create, Snapshot Purge, Snapshot Revert, S3 Backup & Restore, and CSI PVC Clone!
 	t.Run("WindowsNTFSSnapshotRevertBackupRestoreAndClone", func(t *testing.T) {
 		h := h.forT(t)
-		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
+		h.run("linux-1", 20*time.Minute, "sh", "-ec", `
 cleanup_win_ntfs() {
   k0s kubectl -n default delete pod/pod-win-lifecycle pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
   k0s kubectl -n default delete pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
@@ -890,6 +893,9 @@ EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-cloned --timeout=300s
 cloned_val=$(k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$cloned_val" = "STATE_V1_SNAPSHOT" ]
+k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\cloned-rw.txt', 'CLONED_RW_OK')"
+cloned_rw=$(k0s kubectl -n default exec pod-win-cloned -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\cloned-rw.txt'" | tr -d '\r\n')
+[ "$cloned_rw" = "CLONED_RW_OK" ]
 
 # Overwrite live volume with STATE_V2_MUTATED, detach, revert to snap-win-v1, re-mount on windows-2, and verify STATE_V1_SNAPSHOT!
 k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\state.txt', 'STATE_V2_MUTATED')"
@@ -943,6 +949,9 @@ EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-reverted --timeout=240s
 rev_val=$(k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$rev_val" = "STATE_V1_SNAPSHOT" ]
+k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\reverted-rw.txt', 'REVERTED_RW_OK')"
+rev_rw=$(k0s kubectl -n default exec pod-win-reverted -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\reverted-rw.txt'" | tr -d '\r\n')
+[ "$rev_rw" = "REVERTED_RW_OK" ]
 
 # Restore S3 backup into a brand-new Windows NTFS volume + PV/PVC and mount on windows-1!
 k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
@@ -993,6 +1002,9 @@ EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-restored --timeout=240s
 restored_val=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\state.txt'" | tr -d '\r\n')
 [ "$restored_val" = "STATE_V1_SNAPSHOT" ]
+k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\restored-rw.txt', 'RESTORED_RW_OK')"
+restored_rw=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\restored-rw.txt'" | tr -d '\r\n')
+[ "$restored_rw" = "RESTORED_RW_OK" ]
 
 k0s kubectl -n default delete pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --wait=true
 k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ignore-not-found
@@ -1072,6 +1084,9 @@ for i in $(seq 1 30); do
   sleep 1
 done
 [ "$val" = "HA_SURVIVED_DRAIN_AND_CRASH" ]
+k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\ha-post-drain.txt', 'POST_DRAIN_RW_OK')"
+drain_rw=$(k0s kubectl -n default exec "$pod" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\ha-post-drain.txt'" | tr -d '\r\n')
+[ "$drain_rw" = "POST_DRAIN_RW_OK" ]
 k0s kubectl uncordon "$orig_node"
 `)
 

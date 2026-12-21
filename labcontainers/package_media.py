@@ -328,6 +328,11 @@ def main() -> None:
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
         run(
+            ["go", "test", "-c", "-o", str(stage / "csiproxy_disk_windows.test.exe"), "./pkg/os/disk"],
+            cwd=csip_repo,
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
+        )
+        run(
             ["go", "test", "-mod=vendor", "-c", "-o", str(stage / "backupstore_windows.test.exe"), "."],
             cwd=repos / "forks-backupstore",
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
@@ -397,6 +402,7 @@ def main() -> None:
                 stage / "manager_monitor_windows.test.exe",
                 stage / "manager_windowscsi_windows.test.exe",
                 stage / "im_target_windows.test.exe",
+                stage / "csiproxy_disk_windows.test.exe",
                 stage / "commonlibs_ns_windows.test.exe",
                 stage / "commonlibs_sys_windows.test.exe",
                 bins / "longhorn-a.exe",
@@ -413,7 +419,7 @@ def main() -> None:
         run(
             ["go", "build", "-trimpath", "-o", str(bins / "csi-proxy.exe"), "./cmd/csi-proxy"],
             cwd=csip_repo,
-            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
 
         # 2. Pull & build the chart's Linux images + workload + v1.12.2 + E2E runner images
