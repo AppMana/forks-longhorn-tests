@@ -305,9 +305,11 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 }
 
 // TestMixedClusterWindowsV1ExtendedLifecycleAndChaos validates Windows V1
+// BackingImage replicas (raw & qcow2, 4 KiB partial-cluster writes, snapshot
+// checksum parity, bidirectional Linux <-> Windows BackingImage rebuilds,
+// noschedule/windows taint/toleration, and encrypted BackingImage rejection),
 // snapshots, snapshot revert & purge, S3 backup & restore to a new Windows PVC,
-// CSI PVC-to-PVC cloning, BackingImage coexistence on Linux without touching
-// Windows disks, kubectl drain Windows pod failover (windows-1 -> windows-2),
+// CSI PVC-to-PVC cloning, kubectl drain Windows pod failover (windows-1 -> windows-2),
 // and abrupt KVM VM crash recovery (windows-1.Crash() and linux-2.Crash()).
 func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
 	if os.Getenv("LABCONTAINERS_RUN_WINDOWS_EXTENDED") != "1" {
@@ -316,68 +318,343 @@ func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
 	ctx, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
 	restoreCleanLH1130IfRequested(t, h, meta)
 
-	// 1. Air-gapped BackingImage creation + volume attachment on mixed cluster (proving zero Windows disk selection!)
-	t.Run("BackingImageMixedOSCoexistence", func(t *testing.T) {
+	// 1. RED -> GREEN Windows BackingImage Replicas, 4 KiB Partial-Cluster Fallthrough, Cross-OS Rebuild & noschedule/windows Taint
+	t.Run("WindowsBackingImageReplicaAndCrossOSRebuild", func(t *testing.T) {
 		h := h.forT(t)
-		h.run("linux-1", 4*time.Minute, "sh", "-ec", `
+		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
+cleanup_win_bi() {
+  k0s kubectl -n default delete pod/pod-win-bi-ntfs pvc/pvc-win-bi-ntfs --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl delete sc lh-win-bi-ntfs --ignore-not-found >/dev/null 2>&1 || true
+  k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-taint-red vol-taint-green vol-win-bi-parity --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl -n longhorn-system delete backingimages.longhorn.io bi-enc-red bi-win-qcow2 bi-win-raw --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  for n in linux-2 linux-3 linux-4 windows-1 windows-2; do
+    k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p '{"spec":{"tags":[]}}' >/dev/null 2>&1 || true
+  done
+}
+trap cleanup_win_bi EXIT
+
+# --- RED -> GREEN #A: noschedule/windows taint prevents untagged spillover onto Windows C:\ while tolerate/windows schedules ---
+for wn in windows-1 windows-2; do
+  k0s kubectl -n longhorn-system patch nodes.longhorn.io "$wn" --type=merge -p '{"spec":{"tags":["windows","noschedule/windows"]}}'
+done
+sleep 3
+k0s kubectl -n default exec longhorn-test-runner -- python3 -c "
+import requests, time
+base = 'http://longhorn-backend.longhorn-system:9500/v1'
+# 4-replica untagged volume on 3 Linux + 2 tainted Windows nodes must remain Scheduled=False (RED: refuses to spill onto Windows!)
+requests.post(f'{base}/volumes', json={
+    'name': 'vol-taint-red',
+    'size': str(64 * 1024 * 1024),
+    'numberOfReplicas': 4,
+    'dataEngine': 'v1',
+    'accessMode': 'rwo',
+    'frontend': 'blockdev',
+}).raise_for_status()
+time.sleep(5)
+v_red = requests.get(f'{base}/volumes/vol-taint-red').json()
+cond_red = {c['type']: c['status'] for c in (v_red.get('conditions') or {}).values()} if isinstance(v_red.get('conditions'), dict) else {}
+win_reps = [r for r in (v_red.get('replicas') or []) if (r.get('hostId') or '').startswith('windows')]
+assert not win_reps and cond_red.get('Scheduled') == 'False', f'untagged volume spilled onto tainted Windows nodes: {v_red}'
+
+# Explicit nodeSelector=['windows','tolerate/windows'] schedules cleanly onto windows-1 & windows-2 (GREEN!)
+requests.post(f'{base}/volumes', json={
+    'name': 'vol-taint-green',
+    'size': str(64 * 1024 * 1024),
+    'numberOfReplicas': 2,
+    'nodeSelector': ['windows', 'tolerate/windows'],
+    'dataEngine': 'v1',
+    'accessMode': 'rwo',
+    'frontend': 'blockdev',
+}).raise_for_status()
+for _ in range(30):
+    vg = requests.get(f'{base}/volumes/vol-taint-green').json()
+    cond_g = {c['type']: c['status'] for c in (vg.get('conditions') or {}).values()} if isinstance(vg.get('conditions'), dict) else {}
+    hosts = sorted(r.get('hostId') or '' for r in (vg.get('replicas') or []))
+    if cond_g.get('Scheduled') == 'True' and hosts == ['windows-1', 'windows-2']:
+        break
+    time.sleep(2)
+else:
+    raise SystemExit(f'tolerated Windows volume failed to schedule: {vg}')
+requests.delete(f'{base}/volumes/vol-taint-red').raise_for_status()
+requests.delete(f'{base}/volumes/vol-taint-green').raise_for_status()
+"
+for wn in windows-1 windows-2; do
+  k0s kubectl -n longhorn-system patch nodes.longhorn.io "$wn" --type=merge -p '{"spec":{"tags":[]}}'
+done
+
+# --- GREEN #B: Download & peer-sync BOTH parrot.qcow2 and parrot.raw across Windows HostProcess + Linux BIMs concurrently ---
 bi_ip=$(k0s kubectl -n default get svc backing-image-svc -o jsonpath='{.spec.clusterIP}')
+k0s kubectl -n longhorn-system patch nodes.longhorn.io windows-1 --type=merge -p '{"spec":{"tags":["winbi-src"]}}'
+k0s kubectl -n longhorn-system patch nodes.longhorn.io windows-2 --type=merge -p '{"spec":{"tags":["winbi-peer"]}}'
+k0s kubectl -n longhorn-system patch nodes.longhorn.io linux-2 --type=merge -p '{"spec":{"tags":["linbi-peer"]}}'
+
 cat <<EOF | k0s kubectl apply -f -
 apiVersion: longhorn.io/v1beta2
 kind: BackingImage
 metadata:
-  name: bi-mixed-parrot
+  name: bi-win-qcow2
   namespace: longhorn-system
 spec:
   sourceType: download
   sourceParameters:
     url: "http://${bi_ip}/parrot.qcow2"
-  minNumberOfCopies: 3
+  minNumberOfCopies: 1
+  nodeSelector:
+  - winbi-src
+  dataEngine: v1
+---
+apiVersion: longhorn.io/v1beta2
+kind: BackingImage
+metadata:
+  name: bi-win-raw
+  namespace: longhorn-system
+spec:
+  sourceType: download
+  sourceParameters:
+    url: "http://${bi_ip}/parrot.raw"
+  minNumberOfCopies: 1
+  nodeSelector:
+  - winbi-src
   dataEngine: v1
 EOF
-for i in $(seq 1 90); do
-  ready=$(k0s kubectl -n longhorn-system get backingimage bi-mixed-parrot -o json | python3 -c '
+
+# Wait for BOTH parrot.qcow2 and parrot.raw to be downloaded by Windows HostProcess backing-image-ds-* pods onto windows-1!
+for bi in bi-win-qcow2 bi-win-raw; do
+  for i in $(seq 1 90); do
+    ready=$(k0s kubectl -n longhorn-system get backingimage "$bi" -o json | python3 -c '
 import json, sys
-bi = json.load(sys.stdin)
-st = bi.get("status", {}).get("diskFileStatusMap") or {}
+st = json.load(sys.stdin).get("status", {}).get("diskFileStatusMap") or {}
 vals = [v.get("state") for v in st.values()]
-print(len(vals) >= 3 and all(x == "ready" for x in vals))
+print(len(vals) == 1 and vals[0] == "ready")
 ')
-  [ "$ready" = "True" ] && break
-  sleep 2
+    [ "$ready" = "True" ] && break
+    sleep 2
+  done
+  [ "$ready" = "True" ] || { k0s kubectl -n longhorn-system get backingimage "$bi" -o yaml >&2; exit 1; }
 done
-[ "$ready" = "True" ] || { k0s kubectl -n longhorn-system get backingimage bi-mixed-parrot -o yaml >&2; echo "backing image copies not ready" >&2; exit 1; }
-# Verify zero BackingImageManager or BackingImageDataSource pods landed on Windows nodes
+
+# Verify Windows HostProcess bim-* pods carry required Calico HostProcess safety labels & hostProcess=true
 k0s kubectl -n longhorn-system get pods -o json | python3 -c '
 import json, sys
+win_bims = []
 for p in json.load(sys.stdin)["items"]:
     name = p["metadata"]["name"]
-    if name.startswith("backing-image-"):
-        node = p["spec"].get("nodeName", "")
-        assert not node.startswith("windows"), f"BackingImage pod {name} scheduled onto Windows node {node}!"
-        assert p["spec"].get("nodeSelector", {}).get("kubernetes.io/os") == "linux", f"{name} missing linux nodeSelector"
+    node = p["spec"].get("nodeName", "")
+    if (name.startswith("backing-image-") or name.startswith("bim-")) and node.startswith("windows"):
+        labels = p["metadata"].get("labels") or {}
+        assert labels.get("appmana.io/hostprocess") == "true", f"{name} missing appmana.io/hostprocess: {labels}"
+        assert labels.get("appmana-hostprocess") == "true", f"{name} missing appmana-hostprocess: {labels}"
+        win_opts = (p["spec"].get("securityContext") or {}).get("windowsOptions") or {}
+        assert win_opts.get("hostProcess") is True, f"{name} not hostProcess: {win_opts}"
+        win_bims.append((name, node))
+assert win_bims, "expected Windows HostProcess BackingImageManager pod on windows-1"
+print("Verified Windows HostProcess BIM pods:", win_bims)
 '
+
+# --- RED #C: Encrypted clone BackingImage targeting Windows disk is rejected by capability check ---
+k0s kubectl -n longhorn-system patch nodes.longhorn.io windows-2 --type=merge -p '{"spec":{"tags":["win-enc-only"]}}'
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: longhorn.io/v1beta2
+kind: BackingImage
+metadata:
+  name: bi-enc-red
+  namespace: longhorn-system
+spec:
+  sourceType: clone
+  sourceParameters:
+    backing-image: bi-win-raw
+    encryption: encrypt
+    secret: dummy-secret
+    secret-namespace: longhorn-system
+  minNumberOfCopies: 1
+  nodeSelector:
+  - win-enc-only
+  dataEngine: v1
+EOF
+sleep 6
+k0s kubectl -n longhorn-system get backingimage bi-enc-red -o json | python3 -c '
+import json, sys
+st = json.load(sys.stdin).get("status", {}).get("diskFileStatusMap") or {}
+assert len(st) == 0, f"encrypted BackingImage must not schedule onto Windows disk: {st}"
+'
+k0s kubectl -n longhorn-system delete backingimage bi-enc-red --wait=true
+
+# Expand bi-win-qcow2 & bi-win-raw across ALL 5 nodes (Windows -> Windows & Windows -> Linux TCP peer sync!)
+for n in linux-2 linux-3 linux-4 windows-1 windows-2; do
+  k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p '{"spec":{"tags":[]}}'
+done
+for bi in bi-win-qcow2 bi-win-raw; do
+  k0s kubectl -n longhorn-system patch backingimage "$bi" --type=merge -p '{"spec":{"nodeSelector":[],"minNumberOfCopies":5}}'
+done
+for bi in bi-win-qcow2 bi-win-raw; do
+  for i in $(seq 1 120); do
+    ready=$(k0s kubectl -n longhorn-system get backingimage "$bi" -o json | python3 -c '
+import json, sys
+d = json.load(sys.stdin).get("status", {})
+st = d.get("diskFileStatusMap") or {}
+vals = [v.get("state") for v in st.values()]
+print(len(vals) == 5 and all(x == "ready" for x in vals) and bool(d.get("checksum")))
+')
+    [ "$ready" = "True" ] && break
+    sleep 2
+  done
+  [ "$ready" = "True" ] || { k0s kubectl -n longhorn-system get backingimage "$bi" -o yaml >&2; exit 1; }
+done
+
+# --- GREEN #D: 4 KiB partial-cluster write fallthrough to parrot.qcow2 + snapshot fast-check checksum + Linux <-> Windows rebuild ---
+k0s kubectl -n longhorn-system patch settings.longhorn.io snapshot-data-integrity --type=merge -p '{"value":"{\"v1\":\"enabled\",\"v2\":\"disabled\"}"}'
+k0s kubectl -n longhorn-system patch settings.longhorn.io snapshot-data-integrity-immediate-check-after-snapshot-creation --type=merge -p '{"value":"{\"v1\":\"true\",\"v2\":\"false\"}"}'
+k0s kubectl -n longhorn-system patch nodes.longhorn.io linux-2 --type=merge -p '{"spec":{"tags":["bi-cross-os"]}}'
+k0s kubectl -n longhorn-system patch nodes.longhorn.io windows-1 --type=merge -p '{"spec":{"tags":["bi-cross-os"]}}'
+
+k0s kubectl -n default exec longhorn-pytest-runner -- python3 -c "
+import hashlib, os, requests, time
+base = 'http://longhorn-backend.longhorn-system:9500/v1'
+vol_name = 'vol-win-bi-parity'
+# parrot.qcow2 virtual size is 33554432 (32 MiB)
+requests.post(f'{base}/volumes', json={
+    'name': vol_name,
+    'size': str(64 * 1024 * 1024),
+    'numberOfReplicas': 2,
+    'backingImage': 'bi-win-qcow2',
+    'nodeSelector': ['bi-cross-os'],
+    'dataEngine': 'v1',
+    'accessMode': 'rwo',
+    'frontend': 'blockdev',
+}).raise_for_status()
+for _ in range(60):
+    v = requests.get(f'{base}/volumes/{vol_name}').json()
+    if v.get('state') == 'detached':
+        break
+    time.sleep(1)
+requests.post(f'{base}/volumes/{vol_name}?action=attach', json={'hostId': 'linux-2', 'disableFrontend': False}).raise_for_status()
+for _ in range(90):
+    v = requests.get(f'{base}/volumes/{vol_name}').json()
+    hosts = sorted(r.get('hostId') or '' for r in (v.get('replicas') or []) if r.get('running'))
+    if v.get('state') == 'attached' and v.get('robustness') == 'healthy' and hosts == ['linux-2', 'windows-1']:
+        break
+    time.sleep(2)
+else:
+    raise SystemExit(f'mixed BackingImage volume not healthy on linux-2 + windows-1: {v}')
+
+dev = '/dev/longhorn/' + vol_name
+for _ in range(30):
+    if os.path.exists(dev):
+        break
+    time.sleep(1)
+assert os.path.exists(dev), f'missing block device {dev}'
+
+# Find a 64 KiB cluster in parrot.qcow2 that contains non-zero backing image bytes in sectors 1..15 (4096..65535)
+target_off = None
+orig_tail = None
+with open(dev, 'rb', buffering=0) as f:
+    for cluster_idx in range(512):
+        off = cluster_idx * 65536
+        f.seek(off)
+        buf = f.read(65536)
+        if any(b != 0 for b in buf[4096:]):
+            target_off = off
+            orig_tail = buf[4096:]
+            break
+assert target_off is not None, 'no non-zero 64 KiB cluster tail found in parrot.qcow2'
+
+# Write ONLY 4 KiB at target_off (leaving 4096..65535 untouched in active layer so reads MUST fall through to BackingImage!)
+marker = (b'WINBI4K!' * 512)
+assert len(marker) == 4096
+with open(dev, 'r+b', buffering=0) as f:
+    f.seek(target_off)
+    f.write(marker)
+    os.fsync(f.fileno())
+
+with open(dev, 'rb', buffering=0) as f:
+    full_32m_sha = hashlib.sha256(f.read(32 * 1024 * 1024)).hexdigest()
+
+# Create snapshot and verify Linux & Windows replica snapshot checksums match
+snap = requests.post(f'{base}/volumes/{vol_name}?action=snapshotCreate', json={'name': 'snap-bi-4k'}).json()
+for _ in range(60):
+    snaps = requests.post(f'{base}/volumes/{vol_name}?action=snapshotList').json().get('data') or []
+    s = next((x for x in snaps if x.get('name') == 'snap-bi-4k'), None)
+    if s and s.get('checksum'):
+        break
+    time.sleep(2)
+else:
+    raise SystemExit(f'snapshot checksum not computed: {snaps}')
+
+# Delete linux-2 replica so ONLY windows-1 BackingImage replica serves reads, then rebuild linux-2 from windows-1!
+v = requests.get(f'{base}/volumes/{vol_name}').json()
+lin_rep = next(r['name'] for r in v['replicas'] if r.get('hostId') == 'linux-2')
+requests.post(f'{base}/volumes/{vol_name}?action=replicaRemove', json={'name': lin_rep}).raise_for_status()
+os.system('echo 3 > /proc/sys/vm/drop_caches')
+with open(dev, 'rb', buffering=0) as f:
+    f.seek(target_off)
+    got_cluster = f.read(65536)
+    assert got_cluster[:4096] == marker, '4 KiB write lost on Windows BackingImage replica'
+    assert got_cluster[4096:] == orig_tail, 'NTFS 64 KiB sparse zero-fill corrupted untouched BackingImage sectors!'
+    f.seek(0)
+    win_only_sha = hashlib.sha256(f.read(32 * 1024 * 1024)).hexdigest()
+    assert win_only_sha == full_32m_sha, f'Windows-only SHA mismatch: {win_only_sha} != {full_32m_sha}'
+
+# Wait for linux-2 replica to rebuild from windows-1 BackingImage replica
+for _ in range(90):
+    v = requests.get(f'{base}/volumes/{vol_name}').json()
+    if v.get('robustness') == 'healthy' and len([r for r in v['replicas'] if r.get('mode') == 'RW']) == 2:
+        break
+    time.sleep(2)
+else:
+    raise SystemExit(f'Linux rebuild from Windows BackingImage replica timed out: {v}')
+
+# Now delete windows-1 replica so windows-1 rebuilds live from linux-2 BackingImage replica!
+win_rep = next(r['name'] for r in v['replicas'] if r.get('hostId') == 'windows-1')
+requests.post(f'{base}/volumes/{vol_name}?action=replicaRemove', json={'name': win_rep}).raise_for_status()
+for _ in range(90):
+    v = requests.get(f'{base}/volumes/{vol_name}').json()
+    if v.get('robustness') == 'healthy' and len([r for r in v['replicas'] if r.get('mode') == 'RW']) == 2:
+        break
+    time.sleep(2)
+else:
+    raise SystemExit(f'Windows rebuild from Linux BackingImage replica timed out: {v}')
+
+os.system('echo 3 > /proc/sys/vm/drop_caches')
+with open(dev, 'rb', buffering=0) as f:
+    rebuilt_sha = hashlib.sha256(f.read(32 * 1024 * 1024)).hexdigest()
+assert rebuilt_sha == full_32m_sha, f'Post-bidirectional-rebuild SHA mismatch: {rebuilt_sha} != {full_32m_sha}'
+
+requests.post(f'{base}/volumes/{vol_name}?action=detach', json={'hostId': ''}).raise_for_status()
+for _ in range(60):
+    if requests.get(f'{base}/volumes/{vol_name}').json().get('state') == 'detached':
+        break
+    time.sleep(1)
+requests.delete(f'{base}/volumes/{vol_name}').raise_for_status()
+print('VERIFIED bidirectional Linux <-> Windows BackingImage 4 KiB parity & rebuild sha256=' + rebuilt_sha)
+"
+
+# --- GREEN #E: Windows NTFS PVC backed by bi-win-raw mounted inside a Windows Server Core workload pod ---
+for n in linux-2 windows-1; do
+  k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p '{"spec":{"tags":[]}}'
+done
 cat <<'EOF' | k0s kubectl apply -f -
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
-  name: lh-bi-sc
+  name: lh-win-bi-ntfs
 provisioner: driver.longhorn.io
 allowVolumeExpansion: true
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
 parameters:
   numberOfReplicas: "2"
-  backingImage: "bi-mixed-parrot"
-  fsType: "ext4"
+  backingImage: "bi-win-raw"
+  dataEngine: "v1"
+  fsType: "ntfs"
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: pvc-bi-mixed
+  name: pvc-win-bi-ntfs
   namespace: default
 spec:
   accessModes: [ReadWriteOnce]
-  storageClassName: lh-bi-sc
+  storageClassName: lh-win-bi-ntfs
   resources:
     requests:
       storage: 1Gi
@@ -385,34 +662,29 @@ spec:
 apiVersion: v1
 kind: Pod
 metadata:
-  name: pod-bi-mixed
+  name: pod-win-bi-ntfs
   namespace: default
 spec:
   nodeSelector:
-    kubernetes.io/os: linux
+    kubernetes.io/hostname: windows-1
   containers:
   - name: app
-    image: docker.io/library/alpine:3.20
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
     imagePullPolicy: Never
-    command: ["sh", "-ec", "echo bi-mixed-ok >/mnt/data/bi.txt && sync && sleep 3600"]
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["[IO.File]::WriteAllText('C:\\mnt\\bi\\winbi.txt', 'WINDOWS_BACKING_IMAGE_NTFS_OK'); Start-Sleep -Seconds 3600"]
     volumeMounts:
     - name: vol
-      mountPath: /mnt/data
+      mountPath: C:\mnt\bi
   volumes:
   - name: vol
     persistentVolumeClaim:
-      claimName: pvc-bi-mixed
+      claimName: pvc-win-bi-ntfs
 EOF
-k0s kubectl -n default wait --for=condition=Ready pod/pod-bi-mixed --timeout=180s
-vol=$(k0s kubectl -n default get pvc pvc-bi-mixed -o jsonpath='{.spec.volumeName}')
-k0s kubectl -n longhorn-system get replicas.longhorn.io -l longhornvolume="$vol" -o json | python3 -c '
-import json, sys
-for r in json.load(sys.stdin)["items"]:
-    assert not r["spec"]["nodeID"].startswith("windows"), f"BackingImage replica scheduled onto Windows: {r}"
-'
-k0s kubectl -n default delete pod/pod-bi-mixed pvc/pvc-bi-mixed --wait=true
-k0s kubectl delete sc lh-bi-sc --ignore-not-found
-k0s kubectl -n longhorn-system delete backingimage bi-mixed-parrot --wait=true
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-bi-ntfs --timeout=240s
+[ "$(k0s kubectl -n default exec pod-win-bi-ntfs -- powershell.exe -NoProfile -NonInteractive -Command 'Get-Content -Raw C:\mnt\bi\winbi.txt')" = "WINDOWS_BACKING_IMAGE_NTFS_OK" ]
+cleanup_win_bi
+trap - EXIT
 `)
 	})
 
@@ -804,7 +1076,7 @@ func TestMixedClusterLiveUpgrade1122To1130(t *testing.T) {
 		}
 		h.run(ln, 6*time.Minute, "sh", "-ec", `
 rm -f /var/lib/k0s/images/*.tar
-for img in $(k0s ctr --namespace=k8s.io images ls -q | grep -E ':v1\.13\.0|lab\.[12]' || true); do
+for img in $(k0s ctr --namespace=k8s.io images ls -q | grep -E ':v1\.13\.[0-9]+|lab-[12]' || true); do
   k0s ctr --namespace=k8s.io images rm "$img" >/dev/null 2>&1 || true
 done
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn-v1122.tar >/dev/null
@@ -1242,8 +1514,8 @@ image:
       repository: longhornio/longhorn-share-manager
       tag: %[9]s
     backingImageManager:
-      repository: longhornio/backing-image-manager
-      tag: %[10]s
+      repository: %[10]s
+      tag: %[19]s
     supportBundleKit:
       repository: longhornio/support-bundle-kit
       tag: %[11]s
@@ -1301,11 +1573,11 @@ k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin-wind
 		strings.Split(meta.Media.EngineImageA, ":")[0], strings.Split(meta.Media.EngineImageA, ":")[1],
 		strings.Split(meta.Media.InstanceManagerImage, ":")[0], strings.Split(meta.Media.InstanceManagerImage, ":")[1],
 		chartTag(t, meta.Media, "longhornio/longhorn-ui"), chartTag(t, meta.Media, "longhornio/longhorn-share-manager"),
-		chartTag(t, meta.Media, "longhornio/backing-image-manager"), chartTag(t, meta.Media, "longhornio/support-bundle-kit"),
+		strings.Split(meta.Media.BackingImageManagerImage, ":")[0], chartTag(t, meta.Media, "longhornio/support-bundle-kit"),
 		chartTag(t, meta.Media, "longhornio/csi-attacher"), chartTag(t, meta.Media, "longhornio/csi-provisioner"),
 		chartTag(t, meta.Media, "longhornio/csi-node-driver-registrar"), chartTag(t, meta.Media, "longhornio/csi-resizer"),
 		chartTag(t, meta.Media, "longhornio/csi-snapshotter"), chartTag(t, meta.Media, "longhornio/livenessprobe"),
-		strings.TrimPrefix(meta.Media.LonghornVersion, "v")))
+		strings.TrimPrefix(meta.Media.LonghornVersion, "v"), strings.Split(meta.Media.BackingImageManagerImage, ":")[1]))
 
 	// 3. Verify zero I/O errors, zero workload restarts, automatic live engine upgrade to the forks' engine, AND Windows NTFS + ReFS RWO post-upgrade!
 	t.Log("verifying zero continuous-I/O errors, automatic live engine upgrade to " + meta.Media.LonghornVersion + ", and Windows NTFS/ReFS volumes post-upgrade")

@@ -181,9 +181,11 @@ func TestWindowsManagerFirewallReconciliation(t *testing.T) {
 		"LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES",
 		"LonghornWindowsV1Inbound",
 		"3260",
+		"8000-8099",
 		"8500-8501",
 		"9500-9503",
 		"10000-20000",
+		"30000-31000",
 	} {
 		if !strings.Contains(envCheck, needle) {
 			t.Errorf("app/environment_check_windows.go missing %q for scoped Windows Firewall reconciliation", needle)
@@ -245,8 +247,6 @@ func TestDynamicDriverAndNodeControllerMixedOSSafety(t *testing.T) {
 		filepath.Join("controller", "share_manager_controller.go"),
 		filepath.Join("controller", "recurring_job_controller.go"),
 		filepath.Join("controller", "support_bundle_controller.go"),
-		filepath.Join("controller", "backing_image_manager_controller.go"),
-		filepath.Join("controller", "backing_image_data_source_controller.go"),
 	} {
 		raw, err := os.ReadFile(filepath.Join(managerRepo, relPath))
 		if err != nil {
@@ -254,6 +254,22 @@ func TestDynamicDriverAndNodeControllerMixedOSSafety(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), `linuxNodeSelector[corev1.LabelOSStable] = "linux"`) {
 			t.Errorf("%s must pin Linux-only system-managed pods to kubernetes.io/os=linux", relPath)
+		}
+	}
+
+	for _, relPath := range []string{
+		filepath.Join("controller", "backing_image_manager_controller.go"),
+		filepath.Join("controller", "backing_image_data_source_controller.go"),
+	} {
+		raw, err := os.ReadFile(filepath.Join(managerRepo, relPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "platformNodeSelector(nodeSelector, kubeNode)") {
+			t.Errorf("%s must select target node OS via platformNodeSelector(nodeSelector, kubeNode)", relPath)
+		}
+		if !strings.Contains(string(raw), "WithWindowsHostProcessLabels") {
+			t.Errorf("%s must attach Windows HostProcess Calico labels via WithWindowsHostProcessLabels", relPath)
 		}
 	}
 }
@@ -533,19 +549,23 @@ func TestRenderWindowsV1ManifestUsesMediaImages(t *testing.T) {
 		t.Fatal(err)
 	}
 	media := multiNodeMediaMetadata{
-		ManagerImage:         "media/manager:lab",
-		EngineImageA:         "media/engine:lab",
-		InstanceManagerImage: "media/im:lab",
-		CSIProxyGreenImage:   "media/csi-proxy:lab",
+		ManagerImage:             "media/manager:lab",
+		EngineImageA:             "media/engine:lab",
+		InstanceManagerImage:     "media/im:lab",
+		BackingImageManagerImage: "media/bim:lab",
+		CSIProxyGreenImage:       "media/csi-proxy:lab",
 	}
 	rendered := string(renderWindowsV1Manifest(raw, media, DataSubnet))
 	if i := strings.Index(rendered, "ghcr.io/appmana/"); i >= 0 {
 		t.Fatalf("rendered add-on still pulls from GHCR: %q", rendered[i:min(len(rendered), i+80)])
 	}
-	for _, img := range []string{media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.CSIProxyGreenImage} {
+	for _, img := range []string{media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.BackingImageManagerImage, media.CSIProxyGreenImage} {
 		if !strings.Contains(rendered, img) {
 			t.Errorf("rendered add-on does not use %s", img)
 		}
+	}
+	if !strings.Contains(rendered, fmt.Sprintf("value: %q", DataSubnet)) {
+		t.Errorf("rendered add-on did not substitute LONGHORN_WINDOWS_FIREWALL_REMOTE_ADDRESSES=%q", DataSubnet)
 	}
 }
 

@@ -18,22 +18,24 @@ MANAGER_IMAGE = "ghcr.io/appmana/longhorn-manager:lab-2"
 ENGINE_IMAGE_A = "ghcr.io/appmana/longhorn-engine:lab-1"
 ENGINE_IMAGE_B = "ghcr.io/appmana/longhorn-engine:lab-2"
 IM_IMAGE = "ghcr.io/appmana/longhorn-instance-manager:lab-2"
+BIM_IMAGE = "ghcr.io/appmana/backing-image-manager:lab-2"
 CSI_PROXY_RED = "ghcr.io/appmana/csi-proxy:lab-red"
 CSI_PROXY_GREEN = "ghcr.io/appmana/csi-proxy:lab-2"
 CSI_PROXY_V112 = "ghcr.io/kubernetes-sigs/sig-windows/csi-proxy:v1.1.2"
 CSI_PROXY_V112_WIN2022_DIGEST = "sha256:efdad881b7db4e896a49146db25f7393d814ef504e1b00929a1d779e0b7425f7"
-WIN_REGISTRAR = "longhornio/csi-node-driver-registrar:v2.18.0"
-WIN_REGISTRAR_WIN2022_DIGEST = "sha256:8e84b630b242748e2f72940f83068763f980d932690a052933cf2728e9c76bce"
+WIN_REGISTRAR = "longhornio/csi-node-driver-registrar:v2.18.1-20261210"
+WIN_REGISTRAR_WIN2022_DIGEST = "sha256:cc36d2e70a678e8c98ec8f0ce2440ae9583fdeef058b55a3f0d5a588f8f1d751"
 E2E_RUNNER_IMAGE = "longhornio/longhorn-e2e-test:lab"
 
 # Images of the forks' chart (deploy/longhorn-images.txt) that carry the
 # Longhorn version and are not imported as upstream sidecars: the lab builds
-# the manager, engine and instance manager from the forks, and its install
-# runs no longhorn-cli job.
+# the manager, engine, instance manager and backing image manager from the
+# forks, and its install runs no longhorn-cli job.
 LONGHORN_BUILT_REPOS = (
     "longhornio/longhorn-manager",
     "longhornio/longhorn-engine",
     "longhornio/longhorn-instance-manager",
+    "longhornio/backing-image-manager",
     "longhornio/longhorn-cli",
 )
 
@@ -262,6 +264,7 @@ def main() -> None:
     eng_repo = repos / "forks-longhorn-engine"
     sparse_repo = repos / "forks-sparse-tools"
     im_repo = repos / "forks-longhorn-instance-manager"
+    bim_repo = repos / "forks-longhorn-backing-image-manager"
     csip_repo = repos / "forks-csi-proxy"
     lh_repo = repos / "forks-longhorn"
     tests_repo = repos / "forks-longhorn-tests"
@@ -286,6 +289,7 @@ def main() -> None:
 
         mgr_sha = subprocess.check_output(["git", "-C", str(mgr_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
         im_sha = subprocess.check_output(["git", "-C", str(im_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
+        bim_sha = subprocess.check_output(["git", "-C", str(bim_repo), "rev-parse", "--short=12", "HEAD"], text=True).strip()
 
         # 1. Build Linux & Windows binaries
         mgr_ldflags = (
@@ -330,6 +334,8 @@ def main() -> None:
         )
 
         for out_name, pkg_repo, pkg in (
+            ("qcow_windows.test.exe", eng_repo, "./pkg/qcow"),
+            ("bim_util_windows.test.exe", bim_repo, "./pkg/util"),
             ("manager_controller_windows.test.exe", mgr_repo, "./controller"),
             ("manager_monitor_windows.test.exe", mgr_repo, "./controller/monitor"),
             ("commonlibs_ns_windows.test.exe", repos / "forks-go-common-libs", "./ns"),
@@ -366,10 +372,24 @@ def main() -> None:
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64"},
         )
 
+        bim_ldflags = f"-X main.Version={version} -X main.GitCommit={bim_sha}"
+        run(
+            ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", bim_ldflags + " -extldflags -static", "-o", str(bins / "backing-image-manager"), "."],
+            cwd=bim_repo,
+            env={"CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
+        )
+        run(
+            ["go", "build", "-mod=vendor", "-trimpath", "-ldflags", bim_ldflags, "-o", str(bins / "backing-image-manager.exe"), "."],
+            cwd=bim_repo,
+            env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
+        )
+
         record_go_toolchain(
             [
                 stage / "sparse_windows.test.exe",
                 stage / "replica_windows.test.exe",
+                stage / "qcow_windows.test.exe",
+                stage / "bim_util_windows.test.exe",
                 stage / "backupstore_windows.test.exe",
                 stage / "manager_controller_windows.test.exe",
                 stage / "manager_monitor_windows.test.exe",
@@ -378,6 +398,7 @@ def main() -> None:
                 bins / "longhorn-a.exe",
                 bins / "longhorn-b.exe",
                 bins / "longhorn-instance-manager.exe",
+                bins / "backing-image-manager.exe",
             ],
             engine_toolchain,
             stage / "go-toolchain.txt",
@@ -396,6 +417,7 @@ def main() -> None:
             f"longhornio/longhorn-manager:{version}",
             f"longhornio/longhorn-engine:{version}",
             f"longhornio/longhorn-instance-manager:{version}",
+            f"longhornio/backing-image-manager:{version}",
             *sidecars,
             *LINUX_WORKLOADS,
             *LINUX_V1122_IMAGES,
@@ -408,6 +430,7 @@ def main() -> None:
             (ENGINE_IMAGE_A, f"longhornio/longhorn-engine:{version}", "longhorn-a", "/usr/local/bin/longhorn"),
             (ENGINE_IMAGE_B, f"longhornio/longhorn-engine:{version}", "longhorn-b", "/usr/local/bin/longhorn"),
             (IM_IMAGE, f"longhornio/longhorn-instance-manager:{version}", "longhorn-instance-manager", "/usr/local/bin/longhorn-instance-manager"),
+            (BIM_IMAGE, f"longhornio/backing-image-manager:{version}", "backing-image-manager", "/usr/local/bin/backing-image-manager"),
         ]
         for tag, base_img, src_bin, dst_path in linux_specs:
             ctx = work / ("ctx-linux-" + tag.split(":")[-1] + "-" + src_bin)
@@ -418,7 +441,7 @@ def main() -> None:
 
         build_e2e_runner_image(tests_repo, work, args.cache_dir)
 
-        linux_core_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, *sidecars]
+        linux_core_images = [MANAGER_IMAGE, ENGINE_IMAGE_A, ENGINE_IMAGE_B, IM_IMAGE, BIM_IMAGE, *sidecars]
         linux_workload_images = LINUX_WORKLOADS
         run(["docker", "save", "-o", str(stage / "linux-longhorn.tar"), *linux_core_images])
         run(["docker", "save", "-o", str(stage / "linux-workloads.tar"), *linux_workload_images])
@@ -462,6 +485,7 @@ def main() -> None:
         build_win_oci("engine-a", ENGINE_IMAGE_A, eng_repo / "Dockerfile.windows", {"bin/longhorn.exe": bins / "longhorn-a.exe"})
         build_win_oci("engine-b", ENGINE_IMAGE_B, eng_repo / "Dockerfile.windows", {"bin/longhorn.exe": bins / "longhorn-b.exe"})
         build_win_oci("im", IM_IMAGE, im_repo / "Dockerfile.windows", {"bin/longhorn-instance-manager.exe": bins / "longhorn-instance-manager.exe"})
+        build_win_oci("bim", BIM_IMAGE, bim_repo / "Dockerfile.windows", {"bin/backing-image-manager.exe": bins / "backing-image-manager.exe"})
         build_win_oci("csi-proxy-green", CSI_PROXY_GREEN, csip_repo / "Dockerfile.windows", {"bin/csi-proxy.exe": bins / "csi-proxy.exe"})
 
         red_df = work / "Dockerfile.csi-proxy.red"
@@ -514,6 +538,7 @@ def main() -> None:
             "engineImageA": ENGINE_IMAGE_A,
             "engineImageB": ENGINE_IMAGE_B,
             "instanceManagerImage": IM_IMAGE,
+            "backingImageManagerImage": BIM_IMAGE,
             "csiProxyRedImage": CSI_PROXY_RED,
             "csiProxyGreenImage": CSI_PROXY_GREEN,
             "csiProxyV112Image": CSI_PROXY_V112,

@@ -45,7 +45,7 @@ per node. Missing capabilities are hard constraints, not preferences.
 | RWX replicas | yes | no |
 | strict-local replicas | yes | yes |
 | encrypted volume | yes | no |
-| backing image | yes | no |
+| backing image | yes | yes (unencrypted raw & qcow2) |
 | filesystem freeze | yes | no |
 | V2/SPDK | Linux only | no |
 
@@ -121,6 +121,7 @@ publishes an OCI index after all child images exist:
 | `ghcr.io/<owner>/longhorn-manager:<tag>` | Linux AMD64, Windows Server 2022 AMD64, Windows Server 2025 AMD64 |
 | `ghcr.io/<owner>/longhorn-engine:<tag>` | Linux AMD64, Windows Server 2022 AMD64, Windows Server 2025 AMD64 |
 | `ghcr.io/<owner>/longhorn-instance-manager:<tag>` | Linux AMD64, Windows Server 2022 AMD64, Windows Server 2025 AMD64 |
+| `ghcr.io/<owner>/backing-image-manager:<tag>` | Linux AMD64, Windows Server 2022 AMD64, Windows Server 2025 AMD64 |
 | `ghcr.io/<owner>/csi-proxy:<tag>` | Windows Server 2022 AMD64, Windows Server 2025 AMD64 |
 
 For an installable release set, dispatch every workflow with the identical

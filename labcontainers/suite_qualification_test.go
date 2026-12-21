@@ -27,15 +27,16 @@ import (
 )
 
 type multiNodeMediaMetadata struct {
-	ManagerImage          string `json:"managerImage"`
-	EngineImageA          string `json:"engineImageA"`
-	EngineImageB          string `json:"engineImageB"`
-	InstanceManagerImage  string `json:"instanceManagerImage"`
-	CSIProxyRedImage      string `json:"csiProxyRedImage"`
-	CSIProxyGreenImage    string `json:"csiProxyGreenImage"`
-	CSIProxyV112Image     string `json:"csiProxyV112Image"`
-	WindowsRegistrarImage string `json:"windowsRegistrarImage"`
-	E2ERunnerImage        string `json:"e2eRunnerImage"`
+	ManagerImage             string `json:"managerImage"`
+	EngineImageA             string `json:"engineImageA"`
+	EngineImageB             string `json:"engineImageB"`
+	InstanceManagerImage     string `json:"instanceManagerImage"`
+	BackingImageManagerImage string `json:"backingImageManagerImage"`
+	CSIProxyRedImage         string `json:"csiProxyRedImage"`
+	CSIProxyGreenImage       string `json:"csiProxyGreenImage"`
+	CSIProxyV112Image        string `json:"csiProxyV112Image"`
+	WindowsRegistrarImage    string `json:"windowsRegistrarImage"`
+	E2ERunnerImage           string `json:"e2eRunnerImage"`
 	// LonghornVersion is the version of the forks' chart, whose upstream
 	// manager, engine and instance manager images the lab images replace.
 	LonghornVersion string `json:"longhornVersion"`
@@ -674,6 +675,7 @@ func linuxBootstrapScript(ln, nodeIP string) string {
 	script := fmt.Sprintf(`
 set -eu
 hostnamectl set-hostname %s
+timedatectl set-timezone UTC 2>/dev/null || ln -sf /usr/share/zoneinfo/UTC /etc/localtime
 mkfs.ext4 -F /dev/disk/by-id/virtio-lc-%s
 mkfs.ext4 -F /dev/disk/by-id/virtio-lc-%s
 mkfs.ext4 -F /dev/disk/by-id/virtio-lc-%s
@@ -1047,11 +1049,13 @@ func renderWindowsV1Manifest(raw []byte, media multiNodeMediaMetadata, firewallC
 		"longhorn-manager":          media.ManagerImage,
 		"longhorn-engine":           media.EngineImageA,
 		"longhorn-instance-manager": media.InstanceManagerImage,
+		"backing-image-manager":     media.BackingImageManagerImage,
 		"csi-proxy":                 media.CSIProxyGreenImage,
 	} {
 		s = regexp.MustCompile(`ghcr\.io/appmana/`+regexp.QuoteMeta(repo)+`:[A-Za-z0-9_][A-Za-z0-9_.-]*(@sha256:[0-9a-f]{64})?`).ReplaceAllLiteralString(s, image)
 	}
 	s = strings.ReplaceAll(s, "value: LocalSubnet", fmt.Sprintf("value: %q", firewallCIDRs))
+	s = strings.ReplaceAll(s, `value: "off"`, fmt.Sprintf("value: %q", firewallCIDRs))
 	s = strings.ReplaceAll(s, `value: "10.244.0.0/16,10.96.0.0/12"`, fmt.Sprintf("value: %q", firewallCIDRs))
 	s = strings.ReplaceAll(s, "imagePullPolicy: IfNotPresent", "imagePullPolicy: Never")
 	s = strings.ReplaceAll(s, "- name: KUBELET_ROOT_DIR\n              value: C:\\var\\lib\\kubelet\n", "- name: KUBELET_ROOT_DIR\n              value: "+K0sWindowsKubeletRoot+"\n")
@@ -1118,7 +1122,7 @@ cp -a /mnt/longhorn/manager /opt/longhorn-tests/manager
 chmod -R u+w /opt/longhorn-tests
 `)
 	h.run("linux-1", 5*time.Minute, "sh", "-ec", fmt.Sprintf(`
-mkdir -p /opt/lh-install /opt/longhorn-tests /var/lib/longhorn-extra/nfs-data
+mkdir -p /opt/lh-install /opt/longhorn-tests /var/lib/longhorn-extra/nfs-data /var/lib/longhorn-extra/rustfs-data
 rm -rf /opt/longhorn-tests/e2e /opt/longhorn-tests/manager
 cp -a /mnt/longhorn/e2e /opt/longhorn-tests/e2e
 cp -a /mnt/longhorn/manager /opt/longhorn-tests/manager
@@ -1150,6 +1154,7 @@ sed -E \
   -e 's|(docker\.io/)?longhornio/longhorn-manager:%[5]s|%[1]s|g' \
   -e 's|(docker\.io/)?longhornio/longhorn-engine:%[5]s|%[2]s|g' \
   -e 's|(docker\.io/)?longhornio/longhorn-instance-manager:%[5]s|%[3]s|g' \
+  -e 's|(docker\.io/)?longhornio/backing-image-manager:%[5]s|%[6]s|g' \
   -e 's|imagePullPolicy: IfNotPresent|imagePullPolicy: Never|g' \
   /mnt/longhorn/longhorn.yaml >/opt/lh-install/longhorn.yaml
 k0s kubectl apply -f /opt/lh-install/longhorn.yaml
@@ -1186,6 +1191,10 @@ for d in docs:
         ps = d["spec"]["template"]["spec"]
         ps["nodeSelector"] = {"kubernetes.io/hostname": "linux-1"}
         ps["tolerations"] = [{"key": "node-role.kubernetes.io/control-plane", "operator": "Exists", "effect": "NoSchedule"}]
+        for v in ps.get("volumes", []):
+            if v.get("name") == "rustfs-volume":
+                v.pop("emptyDir", None)
+                v["hostPath"] = {"path": "/var/lib/longhorn-extra/rustfs-data", "type": "DirectoryOrCreate"}
         for c in ps.get("containers", []) + ps.get("initContainers", []):
             c["imagePullPolicy"] = "Never"
 with open("/opt/lh-install/rustfs-backupstore.yaml", "w") as f:
@@ -1237,7 +1246,7 @@ spec:
   - port: 80
     targetPort: 8080
 EOF
-`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.E2ERunnerImage, strings.ReplaceAll(media.LonghornVersion, ".", `\.`)))
+`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.E2ERunnerImage, strings.ReplaceAll(media.LonghornVersion, ".", `\.`), media.BackingImageManagerImage))
 
 	// Wait for Linux longhorn-manager + admission webhook before applying Windows V1 add-on (which includes Setting CRs validated by mutator/validator.longhorn.io!)
 	h.waitCmd("linux-1", 6*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager", "--timeout=20s")
@@ -1328,6 +1337,7 @@ for name in ("linux-2", "linux-3", "linux-4", "windows-1", "windows-2"):
     assert dep.get(name) is True, f"{name} not deployed in {dep}"
 for wn in ("windows-1", "windows-2"):
     assert "workload-fs:ntfs" in caps.get(wn, {}).get("frontend", []), f"{wn} missing capabilities: {caps}"
+    assert "backing-image" in caps.get(wn, {}).get("volume", []), f"{wn} missing backing-image capability: {caps}"
 '
 `)
 }

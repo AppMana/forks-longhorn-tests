@@ -11,7 +11,9 @@ volumes and replicas require `access-mode:rwx` and cannot be placed on Windows.
 
 ## Encryption
 
-The Linux LUKS implementation is not available on Windows.
+The Linux LUKS implementation is not available on Windows. Unencrypted V1
+`BackingImage`s (raw and qcow2) are supported on Windows disks, while
+LUKS-encrypted `BackingImage`s remain constrained to Linux disks.
 
 ## Filesystem freeze
 

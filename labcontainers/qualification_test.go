@@ -25,13 +25,14 @@ import (
 )
 
 type mediaMetadata struct {
-	ManagerImage          string `json:"managerImage"`
-	EngineImageA          string `json:"engineImageA"`
-	EngineImageB          string `json:"engineImageB"`
-	InstanceManagerImage  string `json:"instanceManagerImage"`
-	CSIProxyRedImage      string `json:"csiProxyRedImage"`
-	CSIProxyGreenImage    string `json:"csiProxyGreenImage"`
-	WindowsRegistrarImage string `json:"windowsRegistrarImage"`
+	ManagerImage             string `json:"managerImage"`
+	EngineImageA             string `json:"engineImageA"`
+	EngineImageB             string `json:"engineImageB"`
+	InstanceManagerImage     string `json:"instanceManagerImage"`
+	BackingImageManagerImage string `json:"backingImageManagerImage"`
+	CSIProxyRedImage         string `json:"csiProxyRedImage"`
+	CSIProxyGreenImage       string `json:"csiProxyGreenImage"`
+	WindowsRegistrarImage    string `json:"windowsRegistrarImage"`
 }
 
 type runtimeInputSpec struct {
@@ -523,13 +524,14 @@ foreach ($pipe in 'csi-proxy-iscsi-v1alpha2','csi-proxy-volume-v2alpha1','csi-pr
 	t.Log("Phase 3: installing Longhorn v1.13.0 control plane on untainted mixed-OS cluster")
 	run(linux, 2*time.Minute, "sh", "-ec", fmt.Sprintf(`
 sed -E \
-  -e 's|(docker\.io/)?longhornio/longhorn-manager:v1\.13\.0|%s|g' \
-  -e 's|(docker\.io/)?longhornio/longhorn-engine:v1\.13\.0|%s|g' \
-  -e 's|(docker\.io/)?longhornio/longhorn-instance-manager:v1\.13\.0|%s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-manager:v1\.13\.[0-9]+|%s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-engine:v1\.13\.[0-9]+|%s|g' \
+  -e 's|(docker\.io/)?longhornio/longhorn-instance-manager:v1\.13\.[0-9]+|%s|g' \
+  -e 's|(docker\.io/)?longhornio/backing-image-manager:v1\.13\.[0-9]+|%s|g' \
   -e 's|/var/lib/kubelet|/var/lib/k0s/kubelet|g' \
   /mnt/longhorn/longhorn.yaml > /tmp/longhorn-lab.yaml
 k0s kubectl apply -f /tmp/longhorn-lab.yaml
-`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage))
+`, media.ManagerImage, media.EngineImageA, media.InstanceManagerImage, media.BackingImageManagerImage))
 
 	waitCmd(linux, 5*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "daemonset/longhorn-manager", "--timeout=20s")
 	waitCmd(linux, 5*time.Minute, "k0s", "kubectl", "-n", "longhorn-system", "rollout", "status", "deployment/longhorn-global-manager", "--timeout=20s")
@@ -587,21 +589,15 @@ k0s kubectl apply -f /tmp/longhorn-windows-addon.yaml
 		joined := strings.Join(docs, "\n---")
 		joined = strings.ReplaceAll(joined, "C:\\var\\lib\\kubelet", "C:\\var\\lib\\k0s\\kubelet")
 		joined = strings.ReplaceAll(joined, "value: LocalSubnet", fmt.Sprintf("value: %q", firewallRemotes))
-		for _, oldPrefix := range []string{
-			"ghcr.io/appmana/longhorn-manager:windows-v1-20260717.13",
-			"ghcr.io/appmana/longhorn-manager:windows-v1-1.13.0.1",
-			"ghcr.io/appmana/longhorn-engine:windows-v1-20260717.5",
-			"ghcr.io/appmana/longhorn-engine:windows-v1-1.13.0.1",
-			"ghcr.io/appmana/longhorn-instance-manager:windows-v1-20260717.6",
-			"ghcr.io/appmana/longhorn-instance-manager:windows-v1-1.13.0.1",
+		joined = strings.ReplaceAll(joined, `value: "off"`, fmt.Sprintf("value: %q", firewallRemotes))
+		for repo, img := range map[string]string{
+			"longhorn-manager":          media.ManagerImage,
+			"longhorn-engine":           media.EngineImageA,
+			"longhorn-instance-manager": media.InstanceManagerImage,
+			"backing-image-manager":     media.BackingImageManagerImage,
 		} {
-			switch {
-			case strings.Contains(oldPrefix, "longhorn-manager"):
-				joined = strings.ReplaceAll(joined, oldPrefix, media.ManagerImage)
-			case strings.Contains(oldPrefix, "longhorn-engine"):
-				joined = strings.ReplaceAll(joined, oldPrefix, media.EngineImageA)
-			case strings.Contains(oldPrefix, "longhorn-instance-manager"):
-				joined = strings.ReplaceAll(joined, oldPrefix, media.InstanceManagerImage)
+			for _, tag := range []string{"windows-v1-20260717.13", "windows-v1-20260717.5", "windows-v1-20260717.6", "windows-v1-1.13.0.1", "windows-v1-1.13.1.appmana.1"} {
+				joined = strings.ReplaceAll(joined, "ghcr.io/appmana/"+repo+":"+tag, img)
 			}
 		}
 		return joined

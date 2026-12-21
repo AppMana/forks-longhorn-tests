@@ -45,7 +45,7 @@ var (
 	RobotRunnerPod   = "longhorn-test-runner"
 	// MultiNodeTopologyRevision labels checkpoints; change it whenever the
 	// node layout or base cluster shape changes.
-	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block-noble-k7.0.0-44-ntfs-datapath-chrony"
+	MultiNodeTopologyRevision = "control-plane-linux-1-workers-linux-2-4-8vcpu-v2-block-noble-k7.0.0-44-ntfs-datapath-chrony-utc-72g-winbi"
 	PytestRunnerPod           = "longhorn-pytest-runner"
 	MultiNodeWindowsNames     = []string{"windows-1", "windows-2"}
 	MultiNodeIPs              = map[string]string{
@@ -185,8 +185,8 @@ func LonghornMultiNodeSpecs() map[string]*labv1.NodeExtension {
 			Control: "qga",
 			Disks: []*labv1.Disk{
 				{Name: LinuxStateDiskName, SizeBytes: stateGiB * gib},
-				{Name: LinuxDataDiskName, SizeBytes: 24 * gib},
-				{Name: LinuxExtraDiskName, SizeBytes: 12 * gib},
+				{Name: LinuxDataDiskName, SizeBytes: 72 * gib},
+				{Name: LinuxExtraDiskName, SizeBytes: 24 * gib},
 			},
 		}
 	}

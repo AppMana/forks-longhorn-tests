@@ -103,10 +103,10 @@ def backing_image_basic_operation_test(client, volume_name, bi_name, bi_url):  #
     assert backing_image.parameters["url"] == bi_url
     assert backing_image.currentChecksum != ""
     assert not backing_image.deletionTimestamp
-    assert len(backing_image.diskFileStatusMap) == 3
+    assert len(backing_image.diskFileStatusMap) >= 3
     for disk_id, status in iter(backing_image.diskFileStatusMap.items()):
         assert status.state == BACKING_IMAGE_STATE_READY
-        random_disk_id = disk_id
+    random_disk_id = volume.replicas[0].diskID
     assert random_disk_id != ''
 
     with pytest.raises(Exception):
@@ -169,7 +169,7 @@ def backing_image_content_test(client, volume_name_prefix, bi_name, bi_url):  # 
     assert backing_image.parameters["url"] == bi_url
     assert backing_image.currentChecksum != ""
     assert not backing_image.deletionTimestamp
-    assert len(backing_image.diskFileStatusMap) == 3
+    assert len(backing_image.diskFileStatusMap) >= 3
     for disk_id, status in iter(backing_image.diskFileStatusMap.items()):
         assert status.state == BACKING_IMAGE_STATE_READY
 

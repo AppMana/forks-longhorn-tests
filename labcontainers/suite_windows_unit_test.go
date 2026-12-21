@@ -18,6 +18,8 @@ import (
 var windowsGoToolchainBinaries = []string{
 	"sparse_windows.test.exe",
 	"replica_windows.test.exe",
+	"qcow_windows.test.exe",
+	"bim_util_windows.test.exe",
 	"backupstore_windows.test.exe",
 	"manager_controller_windows.test.exe",
 	"manager_monitor_windows.test.exe",
@@ -26,6 +28,7 @@ var windowsGoToolchainBinaries = []string{
 	"longhorn-a.exe",
 	"longhorn-b.exe",
 	"longhorn-instance-manager.exe",
+	"backing-image-manager.exe",
 }
 
 // windowsPOSIXRemoveAllMinor is the first Go 1.x release whose os.RemoveAll
@@ -86,6 +89,8 @@ var windowsNativeUnitTests = []struct {
 }{
 	{"SparseTools", "sparse_windows.test.exe", []string{"-test.v"}},
 	{"EngineReplica", "replica_windows.test.exe", []string{"-test.v", "-check.v"}},
+	{"EngineQcow", "qcow_windows.test.exe", []string{"-test.v"}},
+	{"BackingImageUtil", "bim_util_windows.test.exe", []string{"-test.v"}},
 	{"Backupstore", "backupstore_windows.test.exe", []string{"-test.v"}},
 	{"ManagerController", "manager_controller_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"ManagerMonitor", "manager_monitor_windows.test.exe", []string{"-test.v"}},
