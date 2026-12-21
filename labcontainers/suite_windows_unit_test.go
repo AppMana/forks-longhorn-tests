@@ -141,7 +141,7 @@ var windowsNativeUnitRedBaselines = []struct {
 	// manager image has no zip or unzip binaries.
 	{`extra\manager_controller_windows_base.test.exe`, "manager_controller_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestSystemBackupArchiveRoundTripsWithoutZipBinaries", "--- FAIL: TestUnpackSystemBackupMadeByZipBinary"}, []string{"NTFS"}},
 	// Before RunFunc went through NewJoiner on Windows.
-	{`extra\commonlibs_ns_windows_base.test.exe`, "commonlibs_ns_windows_base.test.exe", []string{"-test.v", "-check.v"}, []string{"--- FAIL: TestRunFuncUsesNewJoiner"}, []string{"NTFS"}},
+	{`extra\commonlibs_ns_windows_base.test.exe`, "commonlibs_ns_windows_base.test.exe", []string{"-test.v", "-check.v", "-test.run", "^TestRunFunc"}, []string{"--- FAIL: TestRunFuncUsesNewJoiner"}, []string{"NTFS"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an
