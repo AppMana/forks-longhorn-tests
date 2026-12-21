@@ -840,7 +840,7 @@ def test_allow_volume_creation_with_degraded_availability_csi(
     setting = client.by_id_setting(SETTING_REPLICA_NODE_SOFT_ANTI_AFFINITY)
     client.update(setting, value="false")
 
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     node3 = nodes[2]
     client.update(node3, allowScheduling=False)
 

@@ -74,11 +74,21 @@ class Setting:
         return res
 
     def reset_settings(self, data_engine="v1"):
+        from kubernetes import client as k8s_client
+        mixed_os = any(
+            ((n.metadata.labels or {}).get("kubernetes.io/os") or "").lower() == "windows"
+            for n in k8s_client.CoreV1Api().list_node().items
+        )
         client = get_longhorn_client()
         for setting in client.list_setting():
             setting_name = setting.name
             setting_default_value = setting.definition.default
             setting_readonly = setting.definition.readOnly
+
+            if mixed_os and setting_name == "system-managed-components-node-selector":
+                setting_default_value = "kubernetes.io/os:linux"
+            if mixed_os and setting_name == "taint-toleration":
+                setting_default_value = "node-role.kubernetes.io/control-plane:NoSchedule;node-role.kubernetes.io/master:NoSchedule"
 
             # We don't provide the setup for the storage network, hence there is no
             # default value. We need to skip here to avoid test failure when

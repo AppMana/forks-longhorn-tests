@@ -10,7 +10,7 @@ from common import Gi, SIZE
 from common import volume_name # NOQA
 from common import SETTING_ORPHAN_RESOURCE_AUTO_DELETION
 from common import RETRY_COUNTS, RETRY_INTERVAL_LONG
-from common import get_self_host_id
+from common import get_self_host_id, list_linux_nodes
 from common import get_update_disks, wait_for_disk_update, cleanup_node_disks
 from common import create_and_check_volume, wait_for_volume_healthy
 from common import cleanup_volume_by_name
@@ -59,7 +59,7 @@ def create_disks_on_host(client, disk_names, request):  # NOQA
 def create_volume_with_replica_on_host(client, volume_name):  # NOQA
     lht_hostId = get_self_host_id()
 
-    nodes = client.list_node()
+    nodes = list_linux_nodes(client)
 
     volume = create_and_check_volume(client, volume_name,
                                      num_of_replicas=len(nodes),

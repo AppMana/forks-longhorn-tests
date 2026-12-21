@@ -1,9 +1,13 @@
 package labcontainers
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +19,65 @@ import (
 	"github.com/appmana/labcontainers/pkg/client"
 	"github.com/distribution/reference"
 )
+
+func syncLocalTestTreesToRunners(t *testing.T, h *labExecHelper) {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, relRoot := range []string{"e2e", "manager/integration/tests"} {
+		localRoot := filepath.Join("..", relRoot)
+		err := filepath.WalkDir(localRoot, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() {
+				if d.Name() == "__pycache__" || d.Name() == ".pytest_cache" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			rel, err := filepath.Rel("..", p)
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			hdr, err := tar.FileInfoHeader(info, "")
+			if err != nil {
+				return err
+			}
+			hdr.Name = filepath.ToSlash(rel)
+			if err := tw.WriteHeader(hdr); err != nil {
+				return err
+			}
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			_, err = tw.Write(data)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("archive %s: %v", localRoot, err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	payload := buf.Bytes()
+	for _, node := range []string{"linux-1", PytestRunnerNode} {
+		if err := h.lab.Node(node).Put(h.ctx, "/tmp/lh-tests-sync.tar.gz", 0644, payload); err != nil {
+			t.Fatalf("upload synced test tree to %s: %v", node, err)
+		}
+		h.run(node, 2*time.Minute, "sh", "-ec", "mkdir -p /opt/longhorn-tests && tar -xzf /tmp/lh-tests-sync.tar.gz -C /opt/longhorn-tests && rm -f /tmp/lh-tests-sync.tar.gz")
+	}
+}
 
 func restoreCleanLH1130IfRequested(t *testing.T, h *labExecHelper, meta savedMultiNodeSession) {
 	t.Helper()
@@ -176,7 +239,7 @@ func robotScript(dir, topology string, duration, grace time.Duration, robotArgs 
 	// ignores SIGINT itself once it has sent the first one, so the second
 	// SIGINT goes to that group.
 	return fmt.Sprintf(
-		`rm -rf %[1]s && mkdir -p %[1]s && { LONGHORN_TEST_TOPOLOGY=%[2]s timeout --preserve-status --signal=INT --kill-after=%[3]d %[4]d ./run.sh -d %[1]s -v KUBELET_ROOT_DIR:%[5]s %[6]s >%[1]s/console.log 2>&1 & t=$!; `+
+		`rm -rf %[1]s && mkdir -p %[1]s && { MANAGED_K8S_CLUSTER=false LABCONTAINERS_NODE_NAMES=linux-1,linux-2,linux-3,linux-4,windows-1,windows-2 LONGHORN_TEST_TOPOLOGY=%[2]s timeout --preserve-status --signal=INT --kill-after=%[3]d %[4]d ./run.sh -d %[1]s -v KUBELET_ROOT_DIR:%[5]s %[6]s >%[1]s/console.log 2>&1 & t=$!; `+
 			`{ trap "kill \$s 2>/dev/null; exit 0" TERM; sleep %[7]d & s=$!; wait $s; kill -s INT -- -$t; } >/dev/null 2>&1 & w=$!; `+
 			`wait $t; rc=$?; kill $w 2>/dev/null; wait $w; }; tail -n 200 %[1]s/console.log; exit $rc`,
 		dir, topology, int(2*grace.Seconds()), int(duration.Seconds()), K0sLinuxKubeletRoot, strings.Join(quoted, " "), int((duration + grace).Seconds()),
@@ -210,6 +273,7 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 	}
 	_, _, h, meta := attachSavedMultiNodeSession(t, robotStageBudget())
 	restoreCleanLH1130IfRequested(t, h, meta)
+	syncLocalTestTreesToRunners(t, h)
 	stopCtl := h.startHostControlPoller()
 	defer stopCtl()
 
@@ -219,7 +283,7 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 			top = "linux"
 		}
 		r := h.execRaw("linux-1", 45*time.Minute, "sh", "-ec", fmt.Sprintf(
-			`k0s kubectl exec -n default longhorn-test-runner -- sh -ec 'LONGHORN_TEST_TOPOLOGY=%s HOST_PROVIDER=labcontainers LABCONTAINERS_HOST_CONTROL_URL=http://192.0.2.10:19555 ./run.sh %s'`,
+			`k0s kubectl exec -n default longhorn-test-runner -- sh -ec 'MANAGED_K8S_CLUSTER=false LABCONTAINERS_NODE_NAMES=linux-1,linux-2,linux-3,linux-4,windows-1,windows-2 LONGHORN_TEST_TOPOLOGY=%s HOST_PROVIDER=labcontainers LABCONTAINERS_HOST_CONTROL_URL=http://192.0.2.10:19555 ./run.sh %s'`,
 			top, customArgs,
 		))
 		t.Logf("custom robot (%s) %s:\n%s\n%s", top, customArgs, r.GetStdout(), r.GetStderr())
@@ -257,11 +321,13 @@ func TestMixedClusterPytestIntegrationSuite(t *testing.T) {
 	}
 	_, _, h, meta := attachSavedMultiNodeSession(t, 8*time.Hour)
 	restoreCleanLH1130IfRequested(t, h, meta)
+	syncLocalTestTreesToRunners(t, h)
 
 	if customExpr := os.Getenv("LABCONTAINERS_PYTEST_ARGS"); customExpr != "" {
 		cmd := fmt.Sprintf(`
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
+  MANAGED_K8S_CLUSTER=false \
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
 '`, customExpr)
@@ -291,6 +357,7 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 			cmd := fmt.Sprintf(`
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
+  MANAGED_K8S_CLUSTER=false \
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
 '`, pg.expr)

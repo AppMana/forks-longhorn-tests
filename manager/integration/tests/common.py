@@ -151,6 +151,7 @@ DEFAULT_VOLUME_SIZE = 3  # In Gi
 EXPANDED_VOLUME_SIZE = 4  # In Gi
 
 DEFAULT_DISK_PATH = os.environ.get('DEFAULT_DATA_PATH', '/var/lib/longhorn/')
+WINDOWS_DEFAULT_DISK_PATH = r"C:\var\lib\longhorn"
 DIRECTORY_PATH = os.path.join(DEFAULT_DISK_PATH, 'longhorn-test')
 
 VOLUME_CONDITION_SCHEDULED = "Scheduled"
@@ -1166,6 +1167,7 @@ def pod_make(request):
                 'name': name
             },
             'spec': {
+                'nodeSelector': {'kubernetes.io/os': 'linux'},
                 'containers': [{
                     'image': 'busybox:1.34.0',
                     'imagePullPolicy': 'IfNotPresent',
@@ -1230,6 +1232,7 @@ def pod(request):
             'name': 'test-pod'
         },
         'spec': {
+            'nodeSelector': {'kubernetes.io/os': 'linux'},
             'containers': [{
                 'image': 'busybox:1.34.0',
                 'imagePullPolicy': 'IfNotPresent',
@@ -1481,6 +1484,7 @@ def statefulset(request):
                     }
                 },
                 'spec': {
+                    'nodeSelector': {'kubernetes.io/os': 'linux'},
                     'terminationGracePeriodSeconds': 10,
                     'containers': [{
                         'image': 'busybox:1.34.0',
@@ -1552,6 +1556,7 @@ def rwx_statefulset(request):
                     }
                 },
                 'spec': {
+                    'nodeSelector': {'kubernetes.io/os': 'linux'},
                     'terminationGracePeriodSeconds': 10,
                     'containers': [{
                         'image': 'busybox:1.34.0',
@@ -1711,7 +1716,7 @@ def node_default_tags():
     :return: A dictionary mapping a Node's ID to the Tags it has.
     """
     client = get_longhorn_api_client()  # NOQA
-    nodes = client.list_node()
+    nodes = list_linux_nodes(client)
     assert len(nodes) == 3
 
     tag_mappings = {}
@@ -1738,7 +1743,7 @@ def node_default_tags():
     yield tag_mappings
 
     client = get_longhorn_api_client()  # NOQA
-    nodes = client.list_node()
+    nodes = list_linux_nodes(client)
     for node in nodes:
         update_disks = get_update_disks(node.disks)
         update_disks[list(update_disks)[0]].tags = []
@@ -1794,7 +1799,7 @@ def client(request):
             "Failed to connect to any Longhorn manager on ports 9500")
 
     hosts = api_client.list_node()
-    assert len(hosts) == len(ips)
+    assert len(hosts) >= len(ips) and len(ips) > 0
 
     request.addfinalizer(lambda: cleanup_client())
 
@@ -1816,8 +1821,9 @@ def clients(request):
     k8sconfig.load_incluster_config()
     ips = get_mgr_ips()
     client = get_client(ips[0] + PORT)
-    hosts = client.list_node()
-    assert len(hosts) == len(ips)
+    all_hosts = client.list_node()
+    assert len(all_hosts) >= len(ips) and len(ips) > 0
+    hosts = list_linux_nodes(client) if is_mixed_os_cluster() else all_hosts
     clis = get_clients(hosts)
 
     def finalizer():
@@ -1961,13 +1967,38 @@ def get_client(address_with_port):
     return c
 
 
+def get_k8s_node_os_map(core_api=None):
+    if core_api is None:
+        core_api = get_core_api_client()
+    os_map = {}
+    for n in core_api.list_node().items:
+        labels = n.metadata.labels or {}
+        node_os = (
+            labels.get("kubernetes.io/os")
+            or (n.status.node_info.operating_system if n.status and n.status.node_info else "")
+            or "linux"
+        ).lower()
+        os_map[n.metadata.name] = node_os
+    return os_map
+
+
+def is_mixed_os_cluster(core_api=None):
+    return "windows" in get_k8s_node_os_map(core_api).values()
+
+
+def list_linux_nodes(client, core_api=None):
+    os_map = get_k8s_node_os_map(core_api)
+    return [n for n in client.list_node() if os_map.get(n.name, "linux") == "linux"]
+
+
 def get_mgr_ips():
     ret = k8sclient.CoreV1Api().list_pod_for_all_namespaces(
-            label_selector="app=longhorn-manager",
+            label_selector="app in (longhorn-manager,longhorn-manager-windows)",
             watch=False)
     mgr_ips = []
     for i in ret.items:
-        mgr_ips.append(i.status.pod_ip)
+        if i.status and i.status.pod_ip:
+            mgr_ips.append(i.status.pod_ip)
     return mgr_ips
 
 
@@ -3794,11 +3825,14 @@ def get_update_disks(disks):
 
 
 def reset_node(client, core_api):
-    # remove nodes taint
+    # remove worker nodes taint (preserve control-plane taints)
     reset_nodes_taint(client)
 
+    os_map = get_k8s_node_os_map(core_api)
+    mixed_os = "windows" in os_map.values()
     nodes = client.list_node()
     for node in nodes:
+        allow_sched = (os_map.get(node.name, "linux") == "linux") if mixed_os else True
         for i in range(NODE_UPDATE_RETRY_COUNT):
             try:
                 set_node_cordon(core_api, node.id, False)
@@ -3806,15 +3840,15 @@ def reset_node(client, core_api):
 
                 node = set_node_tags(client, node, tags=[])
                 node = wait_for_node_tag_update(client, node.id, [])
-                node = set_node_scheduling(client, node, allowScheduling=True)
-                wait_for_node_update(client, node.id, "allowScheduling", True)
+                node = set_node_scheduling(client, node, allowScheduling=allow_sched)
+                wait_for_node_update(client, node.id, "allowScheduling", allow_sched)
                 break
             except Exception as e:
                 print(e)
             print(f"Resetting node {node.id} scheduling and tags ... ({i})")
             time.sleep(NODE_UPDATE_RETRY_INTERVAL)
 
-    managed_k8s_cluster = os.getenv("MANAGED_K8S_CLUSTER").lower() == 'true'
+    managed_k8s_cluster = (os.getenv("MANAGED_K8S_CLUSTER") or "false").lower() == 'true'
     if not managed_k8s_cluster:
         reset_longhorn_node_zone(client)
 
@@ -3995,8 +4029,12 @@ def cleanup_test_disks(client):
             pass
 
 
+def _normalize_disk_path(p):
+    return (p or "").rstrip("\\/")
+
+
 def reset_disks_for_all_nodes(client, add_block_disks=False):  # NOQA
-    default_disks = {
+    linux_default_disks = {
         "v1": {
             "path": DEFAULT_DISK_PATH,
             "type": "filesystem",
@@ -4007,16 +4045,34 @@ def reset_disks_for_all_nodes(client, add_block_disks=False):  # NOQA
     if v2_data_engine_cr_supported(client):
         enable_v2 = os.environ.get('RUN_V2_TEST')
         if enable_v2 == "true" or add_block_disks is True:
-            default_disks["v2"] = {
+            linux_default_disks["v2"] = {
                 "path": BLOCK_DEV_PATH,
                 "type": "block",
                 "default": True,
             }
-            default_disks["v1"]["default"] = False
+            linux_default_disks["v1"]["default"] = False
 
+    windows_default_disks = {
+        "v1": {
+            "path": WINDOWS_DEFAULT_DISK_PATH,
+            "type": "filesystem",
+            "default": True,
+        }
+    }
+
+    os_map = get_k8s_node_os_map()
     nodes = client.list_node()
     for n in nodes:
         node = n  # Captures the correct value of n in the closure.
+        default_disks = (
+            windows_default_disks
+            if os_map.get(node.name, "linux") == "windows"
+            else linux_default_disks
+        )
+        expected_norm_paths = {
+            _normalize_disk_path(v["path"]).lower() if os_map.get(node.name) == "windows" else _normalize_disk_path(v["path"])
+            for v in default_disks.values()
+        }
 
         # Reset default disk if default disks are not the only disks
         # on the node.
@@ -4028,16 +4084,26 @@ def reset_disks_for_all_nodes(client, add_block_disks=False):  # NOQA
             if cleanup_required:
                 break
 
-            if disk.path not in [v["path"] for v in default_disks.values()]:
+            norm_disk_path = (
+                _normalize_disk_path(disk.path).lower()
+                if os_map.get(node.name) == "windows"
+                else _normalize_disk_path(disk.path)
+            )
+            if norm_disk_path not in expected_norm_paths:
                 cleanup_required = True
                 break
 
             if name == "default-disk":
-                for data_engine, disk in default_disks.items():
-                    if not disk["default"]:
+                for data_engine, dspec in default_disks.items():
+                    if not dspec["default"]:
                         continue
 
-                    if disk["path"] != node.disks[name].path:
+                    norm_expected = (
+                        _normalize_disk_path(dspec["path"]).lower()
+                        if os_map.get(node.name) == "windows"
+                        else _normalize_disk_path(dspec["path"])
+                    )
+                    if norm_expected != norm_disk_path:
                         cleanup_required = True
                     break
 
@@ -4101,11 +4167,16 @@ def reset_disks_for_all_nodes(client, add_block_disks=False):  # NOQA
 
 
 def reset_settings(client):
-
+    mixed_os = is_mixed_os_cluster()
     for setting in client.list_setting():
         setting_name = setting.name
         setting_default_value = setting.definition.default
         setting_readonly = setting.definition.readOnly
+
+        if mixed_os and setting_name == SETTING_NODE_SELECTOR:
+            setting_default_value = "kubernetes.io/os:linux"
+        if mixed_os and setting_name == SETTING_TAINT_TOLERATION:
+            setting_default_value = "node-role.kubernetes.io/control-plane:NoSchedule;node-role.kubernetes.io/master:NoSchedule"
 
         # We don't provide the setup for the storage network, hence there is no
         # default value. We need to skip here to avoid test failure when
@@ -4209,10 +4280,12 @@ def scale_up_engine_image_daemonset(client):
     apps_api = get_apps_api_client()
     default_img = get_default_engine_image(client)
     ds_name = "engine-image-" + default_img.name
+    mixed_os = is_mixed_os_cluster()
+    selector_val = {"kubernetes.io/os": "linux"} if mixed_os else None
     body = [{
         "op": "replace",
         "path": "/spec/template/spec/nodeSelector",
-        "value": None
+        "value": selector_val
     }]
     try:
         apps_api.patch_namespaced_daemon_set(
@@ -4222,8 +4295,13 @@ def scale_up_engine_image_daemonset(client):
         # the status_code is 422 server error.
         assert e.status == 422
 
-    # make sure default engine image deployed ready
-    wait_for_deployed_engine_image_count(client, default_img.name, 3)
+    # make sure default engine image deployed ready across all Longhorn worker nodes
+    worker_names = {n.name for n in client.list_node()}
+    non_worker_nodes = [n for n in get_k8s_node_os_map().keys() if n not in worker_names]
+    expected_cnt = len(worker_names) if mixed_os else 3
+    wait_for_deployed_engine_image_count(
+        client, default_img.name, expected_cnt, exclude_nodes=non_worker_nodes
+    )
 
 
 def wait_for_deployed_engine_image_count(client, image_name, expected_cnt,
@@ -4297,6 +4375,7 @@ def restart_and_wait_ready_engine_count(client, ready_engine_count): # NOQA
 
 def wait_for_all_instance_manager_running(client):
     core_api = get_core_api_client()
+    k8s_nodes = {n.metadata.name: n for n in core_api.list_node().items}
 
     nodes = client.list_node()
     v2_enabled = (
@@ -4311,7 +4390,16 @@ def wait_for_all_instance_manager_running(client):
             node_to_instance_manager_map.setdefault(im.nodeID,
                                                     []).append(im)
 
-        expected = len(nodes) * (2 if v2_enabled else 1)
+        expected = 0
+        for n in nodes:
+            kn = k8s_nodes.get(n.name)
+            labels = (kn.metadata.labels if kn and kn.metadata else None) or {}
+            node_v2 = (
+                v2_enabled
+                and labels.get("kubernetes.io/os", "linux") == "linux"
+                and labels.get("node.longhorn.io/disable-v2-data-engine") != "true"
+            )
+            expected += 2 if node_v2 else 1
         actual_count = sum(
             len(v) for v in node_to_instance_manager_map.values()
         )
@@ -5447,6 +5535,9 @@ def make_deployment_with_pvc(request):
                      }
                   },
                   "spec": {
+                     "nodeSelector": {
+                        "kubernetes.io/os": "linux"
+                     },
                      "containers": [
                         {
                            "name": deployment_name,
@@ -5517,6 +5608,9 @@ def make_deployment_cpu_request(request):
                      }
                   },
                   "spec": {
+                     "nodeSelector": {
+                        "kubernetes.io/os": "linux"
+                     },
                      "containers": [
                         {
                            "name": deployment_name,

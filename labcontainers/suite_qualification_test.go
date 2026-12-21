@@ -1500,8 +1500,12 @@ spec:
           fieldPath: spec.nodeName
     - name: HOST_PROVIDER
       value: "labcontainers"
+    - name: LABCONTAINERS_NODE_NAMES
+      value: "linux-1,linux-2,linux-3,linux-4,windows-1,windows-2"
     - name: LABCONTAINERS_HOST_CONTROL_URL
       value: "http://%s:19555"
+    - name: MANAGED_K8S_CLUSTER
+      value: "false"
     - name: LONGHORN_BACKUPSTORE
       value: "s3://backupbucket@us-east-1/backupstore$rustfs-secret"
     - name: LONGHORN_BACKUPSTORE_POLL_INTERVAL

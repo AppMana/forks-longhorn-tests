@@ -18,7 +18,7 @@ class Labcontainers(Base):
             with open(mapping_path, "r", encoding="utf-8") as handle:
                 nodes = json.load(handle)
         else:
-            for node_name in os.getenv("LABCONTAINERS_NODE_NAMES", "linux-1,linux-2,linux-3,windows-1,windows-2").split(","):
+            for node_name in os.getenv("LABCONTAINERS_NODE_NAMES", "linux-1,linux-2,linux-3,linux-4,windows-1,windows-2").split(","):
                 if node_name.strip():
                     nodes[node_name.strip()] = node_name.strip()
         super().__init__(mapping=nodes)

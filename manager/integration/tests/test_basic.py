@@ -272,7 +272,7 @@ def test_volume_basic(client, volume_name, frontend):  # NOQA
 
 
 def volume_basic_test(client, volume_name, backing_image="", frontend=VOLUME_FRONTEND_BLOCKDEV):  # NOQA
-    num_hosts = len(client.list_node())
+    num_hosts = len(common.list_linux_nodes(client))
     num_replicas = 3
     with pytest.raises(Exception):
         volume = client.create_volume(name="wrong_volume-name-1.0", size=SIZE,
@@ -2078,7 +2078,7 @@ def test_volume_multinode(client, volume_name):  # NOQA
     1. Create one volume
     2. Attach it on every node once, verify the state, then detach it
     """
-    hosts = [node['name'] for node in client.list_node()]
+    hosts = [node['name'] for node in common.list_linux_nodes(client)]
 
     volume = client.create_volume(name=volume_name,
                                   size=SIZE,
@@ -2251,7 +2251,7 @@ def test_volume_scheduling_failure(client, volume_name):  # NOQA
     7. Volume should be automatically scheduled (condition become true)
     8. Volume can be attached now
     '''
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     assert len(nodes) > 0
 
     for node in nodes:
@@ -3697,7 +3697,7 @@ def test_allow_volume_creation_with_degraded_availability(client, volume_name): 
         client.by_id_setting(SETTING_REPLICA_NODE_SOFT_ANTI_AFFINITY)
     client.update(replica_soft_anti_affinity_setting, value="false")
 
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     node1 = nodes[0]
     node2 = nodes[1]
     node3 = nodes[2]
@@ -3800,7 +3800,7 @@ def test_allow_volume_creation_with_degraded_availability_error(client, volume_n
         client.by_id_setting(SETTING_REPLICA_NODE_SOFT_ANTI_AFFINITY)
     client.update(replica_soft_anti_affinity_setting, value="false")
 
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     node1 = nodes[0]
     node2 = nodes[1]
     node3 = nodes[2]
@@ -3965,7 +3965,7 @@ def test_allow_volume_creation_with_degraded_availability_restore(set_random_bac
                                retry_count=600)
     _, backup = find_backup(client, src_vol_name, src_snap.name)
 
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     node1 = nodes[0]
     node2 = nodes[1]
     node3 = nodes[2]
@@ -4081,7 +4081,7 @@ def test_allow_volume_creation_with_degraded_availability_dr(set_random_backupst
                                retry_count=600)
     _, backup = find_backup(client, src_vol_name, src_snap.name)
 
-    nodes = client.list_node()
+    nodes = common.list_linux_nodes(client)
     node1 = nodes[0]
     node2 = nodes[1]
     node3 = nodes[2]
