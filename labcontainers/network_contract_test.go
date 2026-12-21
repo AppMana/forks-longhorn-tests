@@ -2,6 +2,7 @@ package labcontainers
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,6 +156,21 @@ func TestWindowsHostServiceProbeCoversTCPUDPAndResolver(t *testing.T) {
 	} {
 		if !strings.Contains(script, needle) {
 			t.Errorf("probe lacks %s", needle)
+		}
+	}
+}
+
+// Windows workers install the roles production installs, Hyper-V included:
+// differencing VHDX volumes need its vhdmp and vmms path.
+func TestWindowsWorkersInstallProductionRoles(t *testing.T) {
+	for _, role := range []string{"Containers", "Hyper-V", "Hyper-V-PowerShell", "RemoteAccess", "RSAT-RemoteAccess-PowerShell", "Routing"} {
+		if !slices.Contains(windowsBGPFeatures, role) {
+			t.Errorf("Windows workers do not install %s", role)
+		}
+	}
+	for _, needle := range []string{"New-VHD", "-Differencing", "Mount-VHD", "vmms"} {
+		if !strings.Contains(windowsHyperVScript, needle) {
+			t.Errorf("Hyper-V check lacks %s", needle)
 		}
 	}
 }

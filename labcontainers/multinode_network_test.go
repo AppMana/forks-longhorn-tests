@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	native "github.com/k0sproject/k0s/pkg/apis/k0s/v1beta1"
 	"github.com/projectcalico/calico/windows-adapter/pkg/deploy"
@@ -125,7 +126,8 @@ func multiNodeWindowsCalico() (*deploy.Plan, error) {
 }
 
 // multiNodeNetworkIdentity names the cluster network a base checkpoint holds:
-// the networking media, the k0s configuration and the Windows Calico manifest.
+// the networking media, the k0s configuration, the Windows Calico manifest
+// and the Windows roles installed under it.
 func multiNodeNetworkIdentity(mediaSHA256 string) (string, error) {
 	cfg, err := multiNodeClusterConfig()
 	if err != nil {
@@ -139,6 +141,6 @@ func multiNodeNetworkIdentity(mediaSHA256 string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(mediaSHA256 + "\n" + string(rendered) + "\n" + windows.SHA256()))
+	sum := sha256.Sum256([]byte(mediaSHA256 + "\n" + string(rendered) + "\n" + windows.SHA256() + "\n" + strings.Join(windowsBGPFeatures, ",")))
 	return fmt.Sprintf("%x", sum[:12]), nil
 }

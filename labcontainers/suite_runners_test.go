@@ -1445,7 +1445,8 @@ func TestCleanupMultiNodeMixedCluster(t *testing.T) {
 // TestExecOnKeptNode runs one command on a node of the kept session, for
 // inspecting a lab after a failed stage: make exec NODE=windows-1 CMD='...'.
 // Windows commands run under PowerShell. LABCONTAINERS_EXEC_TIMEOUT (a Go
-// duration, default 5m) bounds the command.
+// duration, default 5m) bounds the command. LABCONTAINERS_EXEC_PUT
+// (LOCAL=GUEST) copies a file onto the node first.
 func TestExecOnKeptNode(t *testing.T) {
 	node := os.Getenv("LABCONTAINERS_EXEC_NODE")
 	if node == "" {
@@ -1464,7 +1465,21 @@ func TestExecOnKeptNode(t *testing.T) {
 		}
 		timeout = d
 	}
-	_, _, h, _ := attachSavedMultiNodeSession(t, timeout+5*time.Minute)
+	ctx, _, h, _ := attachSavedMultiNodeSession(t, timeout+5*time.Minute)
+	// LABCONTAINERS_EXEC_PUT is LOCAL=GUEST: a file copied onto the node first.
+	if put := os.Getenv("LABCONTAINERS_EXEC_PUT"); put != "" {
+		local, guest, ok := strings.Cut(put, "=")
+		if !ok {
+			t.Fatalf("LABCONTAINERS_EXEC_PUT %q is not LOCAL=GUEST", put)
+		}
+		data, err := os.ReadFile(local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.lab.Node(node).Put(ctx, guest, 0755, data); err != nil {
+			t.Fatal(err)
+		}
+	}
 	r := h.execRaw(node, timeout, argv...)
 	fmt.Printf("%s", r.GetStdout())
 	fmt.Fprintf(os.Stderr, "%s", r.GetStderr())
