@@ -214,6 +214,37 @@ func (h *labExecHelper) restoreAllVMs(dir string) {
 // power-off may take to answer on its guest agent channel.
 const windowsAgentBoot = 6 * time.Minute
 
+// waitWindowsBootedBeforeQGA keeps the Windows guest-agent virtio-serial
+// socket quiet while Windows Server + Hyper-V boots: early connect/timeout
+// disconnects on /run/labcontainers-qga.sock during vioserial.sys startup can
+// wedge qemu-ga. Once kubelet accepts TCP :10250 on the isolated L2 data plane,
+// Windows services (including QEMU-GA) have finished booting.
+func (h *labExecHelper) waitWindowsBootedBeforeQGA(wn string, timeout time.Duration) {
+	h.t.Helper()
+	winIP, ok := MultiNodeIPs[wn]
+	if !ok || winIP == "" {
+		return
+	}
+	script := fmt.Sprintf(`python3 -c '
+import socket, sys, time
+ip = %q
+deadline = time.monotonic() + %d
+while time.monotonic() < deadline:
+    try:
+        s = socket.create_connection((ip, 10250), 2)
+        s.close()
+        time.sleep(3)
+        sys.exit(0)
+    except OSError:
+        time.sleep(3)
+sys.exit(1)
+'`, winIP, int(timeout.Seconds()))
+	r := h.execRaw("linux-1", timeout+15*time.Second, "sh", "-ec", script)
+	if r.GetExitCode() != 0 {
+		h.t.Logf("warning: %s (%s:10250) did not accept TCP within %v before QGA probe", wn, winIP, timeout)
+	}
+}
+
 // startAllVMs starts the powered-off VMs and waits for every Windows guest
 // agent to answer. A guest whose agent stays silent fails the lab, with the
 // container's and the guest's view of the agent channel recorded first.
@@ -222,6 +253,16 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 	for _, vm := range vms {
 		if err := h.lab.Node(vm).Start(h.ctx); err != nil {
 			h.t.Fatalf("start %s %s: %v", vm, when, err)
+		}
+	}
+	h.ensureSwitchBridge()
+	if slices.Contains(vms, "linux-1") {
+		deadline := time.Now().Add(2 * time.Minute)
+		for time.Now().Before(deadline) {
+			if r := h.execRaw("linux-1", 15*time.Second, "sh", "-ec", "/usr/local/sbin/lab-net-up.sh"); r.GetExitCode() == 0 {
+				break
+			}
+			time.Sleep(3 * time.Second)
 		}
 	}
 	var wg sync.WaitGroup
@@ -234,7 +275,10 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			deadline := time.Now().Add(windowsAgentBoot)
+			if slices.Contains(vms, "linux-1") {
+				h.waitWindowsBootedBeforeQGA(vm, windowsAgentBoot)
+			}
+			deadline := time.Now().Add(90 * time.Second)
 			for time.Now().Before(deadline) {
 				if r := h.execRaw(vm, 30*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() == 0 {
 					return
@@ -250,7 +294,6 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 	for err := range errs {
 		h.t.Fatal(err)
 	}
-	h.ensureSwitchBridge()
 	h.syncAllClocks()
 }
 
@@ -297,7 +340,17 @@ func (h *labExecHelper) dumpDiagnosticsOnFailure(stateDir string) {
 func (h *labExecHelper) reaffirmLinuxNetwork() {
 	h.t.Helper()
 	for _, ln := range MultiNodeLinuxNames {
-		h.run(ln, 30*time.Second, "sh", "-ec", "/usr/local/sbin/lab-net-up.sh")
+		h.run(ln, 30*time.Second, "sh", "-ec", `
+if [ "$(readlink -f /etc/localtime 2>/dev/null || true)" != "/usr/share/zoneinfo/UTC" ] && [ "$(readlink -f /etc/localtime 2>/dev/null || true)" != "/usr/share/zoneinfo/Etc/UTC" ]; then
+  ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+  echo Etc/UTC >/etc/timezone
+  grep -q '/usr/share/zoneinfo/UTC' /usr/local/sbin/lab-net-up.sh || sed -i '2a ln -sf /usr/share/zoneinfo/UTC /etc/localtime; echo Etc/UTC >/etc/timezone' /usr/local/sbin/lab-net-up.sh
+  if systemctl is-active --quiet k0scontroller 2>/dev/null; then
+    systemctl restart k0scontroller
+  fi
+fi
+/usr/local/sbin/lab-net-up.sh
+`)
 	}
 }
 
@@ -692,6 +745,8 @@ mount -a
 cat >/usr/local/sbin/lab-net-up.sh <<'NET'
 #!/bin/sh
 set -eu
+ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+echo Etc/UTC >/etc/timezone
 iface=$(ls /sys/class/net | grep -vE '^(lo|cali.*|vxlan.*|tunl.*|kube.*|cni.*|flannel.*)$' | head -n1)
 ip link set "$iface" up
 ip -4 addr replace %s/24 dev "$iface"

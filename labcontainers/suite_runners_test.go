@@ -1021,7 +1021,8 @@ k0s kubectl uncordon "$orig_node"
 			t.Fatalf("%s Start after Crash: %v", crashWinNode, err)
 		}
 		h.ensureSwitchBridge()
-		h.waitCmd(crashWinNode, windowsAgentBoot, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, time.Now().UTC().Format(time.RFC3339)))...)
+		h.waitWindowsBootedBeforeQGA(crashWinNode, windowsAgentBoot)
+		h.waitCmd(crashWinNode, 2*time.Minute, h.psArgs(fmt.Sprintf(`Set-TimeZone -Id UTC; Set-Date -Date ([DateTime]::Parse('%s').ToLocalTime()) | Out-Null`, time.Now().UTC().Format(time.RFC3339)))...)
 		h.waitAllK8sNodesReady(5 * time.Minute)
 		waitLonghornAllNodesAndRunnerReady(t, h)
 
