@@ -1174,6 +1174,7 @@ func TestMixedClusterLiveUpgrade1122To1130(t *testing.T) {
 
 	// Free unused k0s bootstrap tars and ensure v1.12.2 images are loaded cleanly without triggering kubelet ImageGC
 	for _, ln := range MultiNodeLinuxNames {
+		h.waitCmd(ln, 2*time.Minute, "k0s", "ctr", "--namespace=k8s.io", "version")
 		runner := ""
 		if ln == "linux-1" {
 			runner = "k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-e2e-runner.tar >/dev/null\n"
