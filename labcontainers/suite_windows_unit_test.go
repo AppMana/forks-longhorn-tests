@@ -24,6 +24,7 @@ var windowsGoToolchainBinaries = []string{
 	"manager_controller_windows.test.exe",
 	"manager_monitor_windows.test.exe",
 	"manager_windowscsi_windows.test.exe",
+	"im_target_windows.test.exe",
 	"commonlibs_ns_windows.test.exe",
 	"commonlibs_sys_windows.test.exe",
 	"longhorn-a.exe",
@@ -96,6 +97,7 @@ var windowsNativeUnitTests = []struct {
 	{"ManagerController", "manager_controller_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"ManagerMonitor", "manager_monitor_windows.test.exe", []string{"-test.v"}},
 	{"ManagerWindowsCSI", "manager_windowscsi_windows.test.exe", []string{"-test.v"}},
+	{"InstanceManagerTarget", "im_target_windows.test.exe", []string{"-test.v"}},
 	{"CommonLibsNs", "commonlibs_ns_windows.test.exe", []string{"-test.v", "-check.v"}},
 	{"CommonLibsSys", "commonlibs_sys_windows.test.exe", []string{"-test.v", "-check.v"}},
 }
@@ -146,6 +148,8 @@ var windowsNativeUnitRedBaselines = []struct {
 	{`extra\commonlibs_ns_windows_base.test.exe`, "commonlibs_ns_windows_base.test.exe", []string{"-test.v", "-check.v", "-test.run", "^TestRunFunc"}, []string{"--- FAIL: TestRunFuncUsesNewJoiner"}, []string{"NTFS"}},
 	// Before NodeUnstageVolume logged out local iSCSI targets even when controller detach had cleared HostId.
 	{`extra\manager_windowscsi_windows_base.test.exe`, "manager_windowscsi_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestNodeUnstageVolumeDisconnectsWhenControllerDetachingClearedHostID", "--- FAIL: TestNodeUnstageVolumeDisconnectsViaRegisteredPortalWhenVolumeAlreadyDeleted", "--- FAIL: TestNodeUnstageVolumeFailsWhenDisconnectLeavesActiveDisks"}, []string{"NTFS"}},
+	// Before dynamic target deletion preserved monotonically unique gotgt SCSI TIDs.
+	{`extra\im_target_windows_base.test.exe`, "im_target_windows_base.test.exe", []string{"-test.v"}, []string{"--- FAIL: TestManagerDeleteAndCreateDoesNotCollideTargetTID"}, []string{"NTFS"}},
 }
 
 // windowsNativeUnitScript copies a test binary from src on the media ISO (an

@@ -327,6 +327,7 @@ cleanup_win_bi() {
   k0s kubectl delete sc lh-win-bi-ntfs --ignore-not-found >/dev/null 2>&1 || true
   k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-taint-red vol-taint-green vol-win-bi-parity --ignore-not-found --wait=true >/dev/null 2>&1 || true
   k0s kubectl -n longhorn-system delete backingimages.longhorn.io bi-enc-red bi-win-qcow2 bi-win-raw --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl -n longhorn-system delete secret dummy-secret --ignore-not-found >/dev/null 2>&1 || true
   for n in linux-2 linux-3 linux-4 windows-1 windows-2; do
     k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p '{"spec":{"tags":[]}}' >/dev/null 2>&1 || true
   done
@@ -459,6 +460,16 @@ print("Verified Windows HostProcess BIM pods:", win_bims)
 # --- RED #C: Encrypted clone BackingImage targeting Windows disk is rejected by capability check ---
 k0s kubectl -n longhorn-system patch nodes.longhorn.io windows-2 --type=merge -p '{"spec":{"tags":["win-enc-only"]}}'
 cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: Secret
+metadata:
+  name: dummy-secret
+  namespace: longhorn-system
+type: Opaque
+stringData:
+  CRYPTO_KEY_VALUE: "dummy-passphrase"
+  CRYPTO_KEY_PROVIDER: "secret"
+---
 apiVersion: longhorn.io/v1beta2
 kind: BackingImage
 metadata:
@@ -483,6 +494,7 @@ st = json.load(sys.stdin).get("status", {}).get("diskFileStatusMap") or {}
 assert len(st) == 0, f"encrypted BackingImage must not schedule onto Windows disk: {st}"
 '
 k0s kubectl -n longhorn-system delete backingimage bi-enc-red --wait=true
+k0s kubectl -n longhorn-system delete secret dummy-secret --ignore-not-found
 
 # Expand bi-win-qcow2 & bi-win-raw across ALL 5 nodes (Windows -> Windows & Windows -> Linux TCP peer sync!)
 for n in linux-2 linux-3 linux-4 windows-1 windows-2; do
