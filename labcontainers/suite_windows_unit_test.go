@@ -186,12 +186,18 @@ if ('%[1]s' -ne '') { Copy-Item ($lh + '%[1]s') C:\LabQualification\%[2]s -Force
 Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force '%[4]s' | Out-Null
 $user = 'lcunit'
-$password = [guid]::NewGuid().ToString() + 'Aa1!'
-$secure = ConvertTo-SecureString $password -AsPlainText -Force
-if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
-  Set-LocalUser -Name $user -Password $secure
+$pwdFile = 'C:\LabQualification\lcunit.pwd'
+if ((Get-LocalUser -Name $user -ErrorAction SilentlyContinue) -and (Test-Path $pwdFile)) {
+  $password = (Get-Content -Raw $pwdFile).Trim()
 } else {
-  New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+  $password = [guid]::NewGuid().ToString() + 'Aa1!'
+  $secure = ConvertTo-SecureString $password -AsPlainText -Force
+  if (Get-LocalUser -Name $user -ErrorAction SilentlyContinue) {
+    Set-LocalUser -Name $user -Password $secure
+  } else {
+    New-LocalUser -Name $user -Password $secure -PasswordNeverExpires | Out-Null
+  }
+  [IO.File]::WriteAllText($pwdFile, $password, [Text.Encoding]::ASCII)
 }
 if (-not (Get-LocalGroupMember -Group Administrators -Member $user -ErrorAction SilentlyContinue)) {
   Add-LocalGroupMember -Group Administrators -Member $user
@@ -211,7 +217,17 @@ echo %%ERRORLEVEL%% > "$base.rc"
 $task = 'lc-native-unit'
 Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
 $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c ""$base.cmd"""
-Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password -RunLevel Highest | Out-Null
+for ($regTry = 0; ; $regTry++) {
+  try {
+    Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password -RunLevel Highest | Out-Null
+    break
+  } catch {
+    if ($regTry -ge 4) { throw }
+    $secure = ConvertTo-SecureString $password -AsPlainText -Force
+    Set-LocalUser -Name $user -Password $secure
+    Start-Sleep -Seconds 1
+  }
+}
 Start-ScheduledTask -TaskName $task
 $deadline = (Get-Date).AddMinutes(13)
 while (-not (Test-Path "$base.rc")) {
