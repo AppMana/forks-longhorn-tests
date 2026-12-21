@@ -328,7 +328,8 @@ func TestMixedClusterPytestIntegrationSuite(t *testing.T) {
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
   MANAGED_K8S_CLUSTER=false \
-  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
+  LONGHORN_BACKUPSTORE_POLL_INTERVAL=5 \
+  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret, nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
 '`, customExpr)
 		r := h.execRaw("linux-1", 60*time.Minute, "sh", "-ec", cmd)
@@ -358,7 +359,8 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
   cd /manager/integration/tests && \
   MANAGED_K8S_CLUSTER=false \
-  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
+  LONGHORN_BACKUPSTORE_POLL_INTERVAL=5 \
+  LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret, nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
   pytest %s
 '`, pg.expr)
 			r := h.execRaw("linux-1", pg.timeout, "sh", "-ec", cmd)
