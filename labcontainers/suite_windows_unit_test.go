@@ -212,9 +212,16 @@ Start-Sleep -Seconds 1
 Unregister-ScheduledTask -TaskName $task -Confirm:$false
 $tmp = (Get-Content -Raw "$base.tmp").Trim()
 if ($tmp.TrimEnd('\') -ne '%[4]s') { Write-Error "test user's temp path is $tmp, not %[4]s" }
-"temp path of the test user: $tmp"
-Get-Content "$base.out"
 $rc = [int](Get-Content -Raw "$base.rc").Trim()
+"temp path of the test user: $tmp"
+if ((Get-Item "$base.out").Length -le 262144) {
+  [Console]::Out.Write((Get-Content -Raw "$base.out"))
+} else {
+  Get-Content "$base.out" | Where-Object { $_ -notmatch '^time="' }
+  if ($rc -ne 0) {
+    Get-Content "$base.out" -Tail 200
+  }
+}
 Remove-Item -Recurse -Force '%[4]s' -ErrorAction SilentlyContinue
 exit $rc
 `, src, binary, cmdQuotedArgs(args), dir)
