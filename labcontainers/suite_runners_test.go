@@ -778,8 +778,38 @@ spec:
       claimName: pvc-win-lifecycle
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-win-lifecycle --timeout=240s
-k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "\$bytes=[Text.Encoding]::UTF8.GetBytes('STATE_V1_SNAPSHOT'); \$fs=[IO.File]::Open('C:\mnt\lh\state.txt',[IO.FileMode]::Create,[IO.FileAccess]::Write,[IO.FileShare]::Read); \$fs.Write(\$bytes,0,\$bytes.Length); \$fs.Flush(\$true); \$fs.Close()"
-k0s kubectl -n longhorn-system exec "$(k0s kubectl -n longhorn-system get pods -l app=longhorn-manager-windows --field-selector spec.nodeName=windows-1 -o jsonpath='{.items[0].metadata.name}')" -- powershell.exe -NoProfile -NonInteractive -Command "Get-Volume | Where-Object { \$_.DriveType -eq 'Fixed' -and \$_.DriveLetter -ne 'C' } | ForEach-Object { Write-VolumeCache -FileSystemLabel \$_.FileSystemLabel -ErrorAction SilentlyContinue; Write-VolumeCache -ObjectId \$_.ObjectId -ErrorAction SilentlyContinue }" || true
+k0s kubectl -n default exec pod-win-lifecycle -- powershell.exe -NoProfile -NonInteractive -Command "[IO.File]::WriteAllText('C:\mnt\lh\state.txt', 'STATE_V1_SNAPSHOT')"
+# Cleanly cycle the mount once so Windows NTFS commits its MFT/journal for state.txt before online block snapshot & clone
+k0s kubectl -n default delete pod/pod-win-lifecycle --wait=true
+for i in $(seq 1 60); do
+  st=$(k0s kubectl -n longhorn-system get volumes.longhorn.io "$(k0s kubectl -n default get pvc pvc-win-lifecycle -o jsonpath='{.spec.volumeName}')" -o jsonpath='{.status.state}')
+  [ "$st" = "detached" ] && break
+  sleep 2
+done
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-win-lifecycle
+  namespace: default
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: writer
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: data
+      mountPath: C:\mnt\lh
+  volumes:
+  - name: data
+    persistentVolumeClaim:
+      claimName: pvc-win-lifecycle
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-win-lifecycle --timeout=240s
 
 vol=$(k0s kubectl -n default get pvc pvc-win-lifecycle -o jsonpath='{.spec.volumeName}')
 
