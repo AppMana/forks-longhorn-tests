@@ -1589,11 +1589,16 @@ k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/li
 	if err := h.lab.Node("linux-1").Put(h.ctx, "/opt/upgrade-test/longhorn-windows-v1.yaml", 0644, winAddonRendered); err != nil {
 		t.Fatalf("upload rendered longhorn-windows-v1.yaml: %v", err)
 	}
+	mgrReg, mgrRepo, mgrTag := splitHelmImageRef(t, meta.Media.ManagerImage)
+	engReg, engRepo, engTag := splitHelmImageRef(t, meta.Media.EngineImageA)
+	imReg, imRepo, imTag := splitHelmImageRef(t, meta.Media.InstanceManagerImage)
+	bimReg, bimRepo, bimTag := splitHelmImageRef(t, meta.Media.BackingImageManagerImage)
+
 	h.run("linux-1", 10*time.Minute, "sh", "-ec", fmt.Sprintf(`
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 
 # Upgrade kube-system/csi-proxy to our drop-in containerd 2.x compatible image (or remove kube-system duplicate when longhorn-windows-v1 manages csi-proxy)
-k0s kubectl -n kube-system set image daemonset/csi-proxy csi-proxy=%s
+k0s kubectl -n kube-system set image daemonset/csi-proxy csi-proxy=%[1]s
 k0s kubectl -n kube-system rollout status daemonset/csi-proxy --timeout=180s
 # Remove kube-system/csi-proxy before applying longhorn-windows-v1.yaml (which owns longhorn-system/csi-proxy on the same host named pipes)
 k0s kubectl -n kube-system delete daemonset csi-proxy --wait=true
@@ -1615,45 +1620,49 @@ image:
   pullPolicy: Never
   longhorn:
     manager:
-      repository: %s
-      tag: %s
+      registry: %[2]s
+      repository: %[3]s
+      tag: %[4]s
     engine:
-      repository: %s
-      tag: %s
+      registry: %[5]s
+      repository: %[6]s
+      tag: %[7]s
     instanceManager:
-      repository: %s
-      tag: %s
+      registry: %[8]s
+      repository: %[9]s
+      tag: %[10]s
     ui:
       repository: longhornio/longhorn-ui
-      tag: %[8]s
+      tag: %[11]s
     shareManager:
       repository: longhornio/longhorn-share-manager
-      tag: %[9]s
+      tag: %[12]s
     backingImageManager:
-      repository: %[10]s
-      tag: %[19]s
+      registry: %[13]s
+      repository: %[14]s
+      tag: %[15]s
     supportBundleKit:
       repository: longhornio/support-bundle-kit
-      tag: %[11]s
+      tag: %[16]s
   csi:
     attacher:
       repository: longhornio/csi-attacher
-      tag: %[12]s
+      tag: %[17]s
     provisioner:
       repository: longhornio/csi-provisioner
-      tag: %[13]s
+      tag: %[18]s
     nodeDriverRegistrar:
       repository: longhornio/csi-node-driver-registrar
-      tag: %[14]s
+      tag: %[19]s
     resizer:
       repository: longhornio/csi-resizer
-      tag: %[15]s
+      tag: %[20]s
     snapshotter:
       repository: longhornio/csi-snapshotter
-      tag: %[16]s
+      tag: %[21]s
     livenessProbe:
       repository: longhornio/livenessprobe
-      tag: %[17]s
+      tag: %[22]s
 longhornUI:
   replicas: 1
 preUpgradeChecker:
@@ -1670,7 +1679,7 @@ defaultSettings:
   storageMinimalAvailablePercentage: 10
 EOF
 
-helm upgrade longhorn /mnt/longhorn/charts/longhorn-%[18]s \
+helm upgrade longhorn /mnt/longhorn/charts/longhorn-%[23]s \
   --namespace longhorn-system \
   -f /opt/upgrade-test/values-1130.yaml --wait --timeout 10m
 
@@ -1686,15 +1695,16 @@ k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin --ti
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-proxy-windows --timeout=180s
 k0s kubectl -n longhorn-system rollout status daemonset/longhorn-csi-plugin-windows --timeout=180s
 `, meta.Media.CSIProxyGreenImage,
-		strings.Split(meta.Media.ManagerImage, ":")[0], strings.Split(meta.Media.ManagerImage, ":")[1],
-		strings.Split(meta.Media.EngineImageA, ":")[0], strings.Split(meta.Media.EngineImageA, ":")[1],
-		strings.Split(meta.Media.InstanceManagerImage, ":")[0], strings.Split(meta.Media.InstanceManagerImage, ":")[1],
+		mgrReg, mgrRepo, mgrTag,
+		engReg, engRepo, engTag,
+		imReg, imRepo, imTag,
 		chartTag(t, meta.Media, "longhornio/longhorn-ui"), chartTag(t, meta.Media, "longhornio/longhorn-share-manager"),
-		strings.Split(meta.Media.BackingImageManagerImage, ":")[0], chartTag(t, meta.Media, "longhornio/support-bundle-kit"),
+		bimReg, bimRepo, bimTag,
+		chartTag(t, meta.Media, "longhornio/support-bundle-kit"),
 		chartTag(t, meta.Media, "longhornio/csi-attacher"), chartTag(t, meta.Media, "longhornio/csi-provisioner"),
 		chartTag(t, meta.Media, "longhornio/csi-node-driver-registrar"), chartTag(t, meta.Media, "longhornio/csi-resizer"),
 		chartTag(t, meta.Media, "longhornio/csi-snapshotter"), chartTag(t, meta.Media, "longhornio/livenessprobe"),
-		strings.TrimPrefix(meta.Media.LonghornVersion, "v"), strings.Split(meta.Media.BackingImageManagerImage, ":")[1]))
+		strings.TrimPrefix(meta.Media.LonghornVersion, "v")))
 
 	// 3. Verify zero I/O errors, zero workload restarts, automatic live engine upgrade to the forks' engine, AND Windows NTFS + ReFS RWO post-upgrade!
 	t.Log("verifying zero continuous-I/O errors, automatic live engine upgrade to " + meta.Media.LonghornVersion + ", and Windows NTFS/ReFS volumes post-upgrade")
@@ -1899,6 +1909,21 @@ func TestPutOnKeptNode(t *testing.T) {
 	if err := h.lab.Node(node).Put(ctx, os.Getenv("LABCONTAINERS_PUT_DST"), 0755, data); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// splitHelmImageRef parses an image reference into (registry, repository, tag)
+// for Longhorn v1.13+ Helm values, where an empty registry defaults to docker.io.
+func splitHelmImageRef(t *testing.T, image string) (string, string, string) {
+	t.Helper()
+	named, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		t.Fatalf("parse image reference %q: %v", image, err)
+	}
+	tagged, ok := named.(reference.Tagged)
+	if !ok {
+		t.Fatalf("image reference %q has no tag", image)
+	}
+	return reference.Domain(named), reference.Path(named), tagged.Tag()
 }
 
 // helmExtractScript copies helm out of the e2e runner image. ctr looks images

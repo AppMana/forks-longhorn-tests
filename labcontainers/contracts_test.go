@@ -1000,3 +1000,14 @@ func TestWindowsAddonUpstreamImagesMatchChart(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitHelmImageRef(t *testing.T) {
+	reg, repo, tag := splitHelmImageRef(t, "ghcr.io/appmana/longhorn-manager:lab-2")
+	if reg != "ghcr.io" || repo != "appmana/longhorn-manager" || tag != "lab-2" {
+		t.Fatalf("unexpected ghcr split: reg=%q repo=%q tag=%q", reg, repo, tag)
+	}
+	reg, repo, tag = splitHelmImageRef(t, "longhornio/longhorn-ui:v1.13.1")
+	if reg != "docker.io" || repo != "longhornio/longhorn-ui" || tag != "v1.13.1" {
+		t.Fatalf("unexpected dockerhub split: reg=%q repo=%q tag=%q", reg, repo, tag)
+	}
+}
