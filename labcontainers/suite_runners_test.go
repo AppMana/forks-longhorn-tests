@@ -1187,6 +1187,11 @@ k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/li
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-workloads.tar >/dev/null
 `+runner+pinnedPauseContentCheck)
 	}
+	for _, wn := range MultiNodeWindowsNames {
+		if err := h.importWindowsLonghornMedia(wn, meta.Media.WindowsRegistrarImage); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Copy helm binary from e2e runner image onto linux-1 /usr/local/bin/helm
 	h.run("linux-1", 2*time.Minute, "sh", "-ec", helmExtractScript(meta.Media.E2ERunnerImage))

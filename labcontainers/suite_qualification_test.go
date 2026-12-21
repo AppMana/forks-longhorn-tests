@@ -1654,6 +1654,11 @@ Write-Output "$ctr|$lh"
 		return fmt.Errorf("%s unexpected ctr probe output %q", wn, probe.GetStdout())
 	}
 	ctrPath, lhDrive := parts[0], parts[1]
+	_ = h.execRaw(wn, 2*time.Minute, h.psArgs(fmt.Sprintf(`$ErrorActionPreference = 'Continue'
+& '%[1]s' --namespace k8s.io images rm --sync 'ghcr.io/kubernetes-sigs/sig-windows/csi-proxy:v1.1.2' 'docker.io/ghcr.io/kubernetes-sigs/sig-windows/csi-proxy:v1.1.2' 2>$null | Out-Null
+& '%[1]s' --namespace k8s.io snapshots --snapshotter windows rm 'sha256:9fa91c4f4be8bb5d08bcafc92d07d2a44e60ef771d6504f61521a7cd11e85453' 2>$null | Out-Null
+& '%[1]s' --namespace k8s.io snapshots --snapshotter windows rm 'sha256:558722bf8366f107b8130564bd2eb988907121834437686ab5baf9d65703c706' 2>$null | Out-Null
+`, ctrPath))...)
 	winImgs := runtimeimages.Images{
 		Command:     []string{ctrPath, "--namespace", "k8s.io"},
 		Snapshotter: "windows",
