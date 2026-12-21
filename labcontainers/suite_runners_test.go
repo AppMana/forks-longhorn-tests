@@ -720,6 +720,12 @@ trap - EXIT
 cleanup_win_ntfs() {
   k0s kubectl -n default delete pod/pod-win-lifecycle pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
   k0s kubectl -n default delete pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  for i in $(seq 1 60); do
+    st=$(k0s kubectl -n longhorn-system get volumes.longhorn.io vol-win-restored -o jsonpath='{.status.state}' 2>/dev/null || echo "gone")
+    [ "$st" = "detached" ] || [ "$st" = "gone" ] || [ -z "$st" ] && break
+    sleep 2
+  done
+  k0s kubectl delete pv/pv-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
   k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ignore-not-found --wait=true >/dev/null 2>&1 || true
 }
 trap cleanup_win_ntfs EXIT
@@ -1006,8 +1012,8 @@ k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonIn
 restored_rw=$(k0s kubectl -n default exec pod-win-restored -- powershell.exe -NoProfile -NonInteractive -Command "Get-Content -Raw 'C:\mnt\lh\restored-rw.txt'" | tr -d '\r\n')
 [ "$restored_rw" = "RESTORED_RW_OK" ]
 
-k0s kubectl -n default delete pod/pod-win-cloned pod/pod-win-reverted pod/pod-win-restored pvc/pvc-win-cloned pvc/pvc-win-lifecycle pvc/pvc-win-restored --wait=true
-k0s kubectl -n longhorn-system delete volumes.longhorn.io vol-win-restored --ignore-not-found
+cleanup_win_ntfs
+trap - EXIT
 `)
 	})
 
