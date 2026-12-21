@@ -1469,6 +1469,11 @@ k0s kubectl -n default wait --for=condition=Ready pod/writer-upg-rwo pod/writer-
 k0s ctr --namespace=k8s.io images import --platform=linux/amd64 /mnt/longhorn/linux-longhorn.tar >/dev/null
 `)
 	}
+	for _, wn := range MultiNodeWindowsNames {
+		if err := h.importWindowsLonghornMedia(wn, meta.Media.WindowsRegistrarImage); err != nil {
+			t.Fatal(err)
+		}
+	}
 	winAddonRendered := renderWindowsV1Manifest(loadLocalOrISOWindowsV1Manifest(h), meta.Media, DataSubnet+","+PodCIDR+","+ServiceCIDR)
 	if err := h.lab.Node("linux-1").Put(h.ctx, "/opt/upgrade-test/longhorn-windows-v1.yaml", 0644, winAddonRendered); err != nil {
 		t.Fatalf("upload rendered longhorn-windows-v1.yaml: %v", err)

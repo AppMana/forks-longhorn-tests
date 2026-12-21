@@ -1076,9 +1076,9 @@ func installLonghornV1130AndTestInfra(t *testing.T, h *labExecHelper, media mult
 	t.Helper()
 	t.Log("installing Longhorn " + media.LonghornVersion + " + Windows V1 add-on + CSI snapshotter + S3/NFS backupstores + E2E/Pytest runner")
 
-	// Prune any multi-arch / v1.12.2 leftovers and import the linux/amd64 Longhorn + workload images in parallel across linux-1..3
+	// Prune any multi-arch / v1.12.2 leftovers and import the linux/amd64 + windows/amd64 Longhorn images in parallel across all nodes
 	var imgWG sync.WaitGroup
-	imgErrs := make(chan error, len(MultiNodeLinuxNames))
+	imgErrs := make(chan error, len(MultiNodeLinuxNames)+len(MultiNodeWindowsNames))
 	for _, ln := range MultiNodeLinuxNames {
 		ln := ln
 		extra := ""
@@ -1103,6 +1103,16 @@ done
 			}
 		}()
 	}
+	for _, wn := range MultiNodeWindowsNames {
+		wn := wn
+		imgWG.Add(1)
+		go func() {
+			defer imgWG.Done()
+			if err := h.importWindowsLonghornMedia(wn, media.WindowsRegistrarImage); err != nil {
+				imgErrs <- err
+			}
+		}()
+	}
 	imgWG.Wait()
 	close(imgErrs)
 	for err := range imgErrs {
@@ -1123,6 +1133,7 @@ chmod -R u+w /opt/longhorn-tests
 `)
 	h.run("linux-1", 5*time.Minute, "sh", "-ec", fmt.Sprintf(`
 mkdir -p /opt/lh-install /opt/longhorn-tests /var/lib/longhorn-extra/nfs-data /var/lib/longhorn-extra/rustfs-data
+chmod 0777 /var/lib/longhorn-extra/rustfs-data
 rm -rf /opt/longhorn-tests/e2e /opt/longhorn-tests/manager
 cp -a /mnt/longhorn/e2e /opt/longhorn-tests/e2e
 cp -a /mnt/longhorn/manager /opt/longhorn-tests/manager
@@ -1337,7 +1348,8 @@ for name in ("linux-2", "linux-3", "linux-4", "windows-1", "windows-2"):
     assert dep.get(name) is True, f"{name} not deployed in {dep}"
 for wn in ("windows-1", "windows-2"):
     assert "workload-fs:ntfs" in caps.get(wn, {}).get("frontend", []), f"{wn} missing capabilities: {caps}"
-    assert "backing-image" in caps.get(wn, {}).get("volume", []), f"{wn} missing backing-image capability: {caps}"
+    assert "volume:backing-image" in caps.get(wn, {}).get("replica", []), f"{wn} missing replica backing-image capability: {caps}"
+    assert "volume:backing-image" in caps.get(wn, {}).get("controller", []), f"{wn} missing controller backing-image capability: {caps}"
 '
 `)
 }
@@ -1512,4 +1524,40 @@ func windowsReplicaDataPathScript() string {
 $volume = Get-Volume -DriveLetter C
 if ($volume.FileSystem -ne 'NTFS') { throw "C: is $($volume.FileSystem), not NTFS" }
 `
+}
+
+func (h *labExecHelper) importWindowsLonghornMedia(wn, registrarImage string) error {
+	probe := h.execRaw(wn, 30*time.Second, h.psArgs(`
+$svc = Get-CimInstance Win32_Service -Filter "Name='containerd'"
+if (-not $svc) { throw 'containerd service not found' }
+$exe = ($svc.PathName -split '"')[1]
+if (-not $exe) { $exe = ($svc.PathName -split ' ')[0] }
+$ctr = Join-Path (Split-Path -Parent $exe) 'ctr.exe'
+if (-not (Test-Path $ctr)) { throw "ctr.exe not found at $ctr" }
+$lh = (Get-Volume -FileSystemLabel LCLH).DriveLetter + ':\'
+Write-Output "$ctr|$lh"
+`)...)
+	if probe.GetExitCode() != 0 {
+		return fmt.Errorf("%s discover ctr.exe: %s\n%s", wn, probe.GetStdout(), probe.GetStderr())
+	}
+	parts := strings.SplitN(strings.TrimSpace(string(probe.GetStdout())), "|", 2)
+	if len(parts) != 2 {
+		return fmt.Errorf("%s unexpected ctr probe output %q", wn, probe.GetStdout())
+	}
+	ctrPath, lhDrive := parts[0], parts[1]
+	winImgs := runtimeimages.Images{
+		Command:     []string{ctrPath, "--namespace", "k8s.io"},
+		Snapshotter: "windows",
+		LocalImport: true,
+	}
+	unpackCtx, cancelUnpack := context.WithTimeout(h.ctx, 12*time.Minute)
+	defer cancelUnpack()
+	if err := winImgs.Import(unpackCtx, h.lab.Node(wn).Commands(), []string{lhDrive + `windows-longhorn.tar`}, false); err != nil {
+		return fmt.Errorf("%s refresh windows-longhorn.tar: %w", wn, err)
+	}
+	tr := h.execRaw(wn, time.Minute, h.psArgs(fmt.Sprintf(`& '%s' --namespace k8s.io images tag --force '%s' 'docker.io/%s' 2>$null | Out-Null`, ctrPath, registrarImage, registrarImage))...)
+	if tr.GetExitCode() != 0 {
+		return fmt.Errorf("%s retag registrar: %s\n%s", wn, tr.GetStdout(), tr.GetStderr())
+	}
+	return nil
 }
