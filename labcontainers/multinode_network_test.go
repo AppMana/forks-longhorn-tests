@@ -36,7 +36,7 @@ func multiNodeClusterConfig() (*native.ClusterConfig, error) {
 	images := &native.ClusterImages{
 		DefaultPullPolicy: pins.DefaultPullPolicy,
 		Pause:             imgSpec("quay.io/k0sproject/pause", "3fd84d58de3c3c61df545c1597fb76427a014a60778538225776e619214e8e90"),
-		CoreDNS:           imgSpec("quay.io/k0sproject/coredns", "0ddab76bb73fd71311482fa40b77c67b7d4f4630b5538fe6702062c797dd08dd"),
+		CoreDNS:           imgSpec("quay.io/k0sproject/coredns", "dea9a8742b34c8ef2e06347175f5dc14596b714a85e9d4d44131197667e6f2b4"),
 		KubeProxy:         pin(pins.KubeProxy),
 		Calico: &native.CalicoImageSpec{
 			CNI:             pin(pins.Calico.CNI),

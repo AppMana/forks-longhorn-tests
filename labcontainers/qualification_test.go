@@ -204,7 +204,7 @@ func TestLiveLonghornWindowsV1Qualification(t *testing.T) {
 	}()
 
 	// --- Phase 1: Provision Linux & Windows VMs, Storage Disks, and k0s Cluster ---
-	t.Log("Phase 1: provisioning Linux & Windows VMs, dedicated disks, and k0s v1.37.2 + Calico VXLAN")
+	t.Log("Phase 1: provisioning Linux & Windows VMs, dedicated disks, and k0s v1.37.4 + Calico VXLAN")
 	waitCmd(linux, 3*time.Minute, "test", "-b", "/dev/disk/by-label/LCQUAL")
 	waitCmd(linux, time.Minute, "test", "-b", "/dev/disk/by-label/LCLH")
 	waitCmd(linux, time.Minute, "test", "-b", "/dev/disk/by-id/virtio-lc-"+LinuxStateDiskName)
@@ -305,20 +305,20 @@ Copy-Item ($media+'windows-*.tar') C:\var\lib\k0s\images\
 	images := &native.ClusterImages{
 		DefaultPullPolicy: "Never",
 		Pause:             imgSpec("quay.io/k0sproject/pause", "3fd84d58de3c3c61df545c1597fb76427a014a60778538225776e619214e8e90"),
-		CoreDNS:           imgSpec("quay.io/k0sproject/coredns", "0ddab76bb73fd71311482fa40b77c67b7d4f4630b5538fe6702062c797dd08dd"),
-		KubeProxy:         imgSpec("quay.io/k0sproject/kube-proxy", "b24d9f8b5e0265ac14fb532856e84af957eae2fb8fd38f8240c42b76e76e09a7"),
+		CoreDNS:           imgSpec("quay.io/k0sproject/coredns", "dea9a8742b34c8ef2e06347175f5dc14596b714a85e9d4d44131197667e6f2b4"),
+		KubeProxy:         imgSpec("quay.io/k0sproject/kube-proxy", "340f516faadb30ce0f91200c38a710e284b5e11902f7660fff3f23d8ad443f27"),
 		Calico: &native.CalicoImageSpec{
-			CNI:             imgSpec("ghcr.io/appmana/cni", "f539bc91040819066dd99c3232beb2c9e8b104456d919f307236bc922c6804c5"),
-			Node:            imgSpec("ghcr.io/appmana/node", "d5cba5b8f9c921ead5d11cec4c21651e1349b5ea1e5205acba8bc9ccd2aa7604"),
-			KubeControllers: imgSpec("ghcr.io/appmana/kube-controllers", "c3d379638dbcd1b6282a6058427e0ddc9586fdf05908d5d375d4cba9278cbf45"),
+			CNI:             imgSpec("ghcr.io/appmana/cni", "146309a501bbce3bc7b3a4606fc5c147689b41ab53784f6912f1d044691270c7"),
+			Node:            imgSpec("ghcr.io/appmana/node", "70e4e265971de5d6a1a74f37668cc5922f5ab16ed93ea8656027cb6a2563ec29"),
+			KubeControllers: imgSpec("ghcr.io/appmana/kube-controllers", "366aa83f0b7e0b7397765b33343f49c1af73ffa9528ec066082bd7f894f758d0"),
 			Windows: &native.CalicoWindowsImageSpec{
-				CNI:  imgSpec("ghcr.io/appmana/cni", "f539bc91040819066dd99c3232beb2c9e8b104456d919f307236bc922c6804c5"),
-				Node: imgSpec("ghcr.io/appmana/node", "d5cba5b8f9c921ead5d11cec4c21651e1349b5ea1e5205acba8bc9ccd2aa7604"),
+				CNI:  imgSpec("ghcr.io/appmana/cni", "146309a501bbce3bc7b3a4606fc5c147689b41ab53784f6912f1d044691270c7"),
+				Node: imgSpec("ghcr.io/appmana/node", "70e4e265971de5d6a1a74f37668cc5922f5ab16ed93ea8656027cb6a2563ec29"),
 			},
 		},
 		Windows: &native.WindowsImageSpec{
 			Pause:     imgSpec("registry.k8s.io/pause", "fdc4b10480e0e8e97829b075ff7649b4ffadae1c97d35e608212dc526b82d4d0"),
-			KubeProxy: imgSpec("ghcr.io/appmana/kube-proxy", "84c4b084361e9ba3e41cb0bd32608bb9dea0b508bd6ae2e6aedc53476debdea6"),
+			KubeProxy: imgSpec("ghcr.io/appmana/kube-proxy", "18d5454202ca1bd0923ca1fe566b0f55e1b1e45bc61855b272b62cbb879e43ae"),
 		},
 	}
 	dnsPatch, err := json.Marshal(&corev1.ConfigMap{Data: map[string]string{"Corefile": `.:53 {
