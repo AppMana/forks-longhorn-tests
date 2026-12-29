@@ -1881,9 +1881,12 @@ def cleanup_client():
 
 def reset_nodes_taint(client):
     core_api = get_core_api_client()
+    os_map = get_k8s_node_os_map(core_api)
     nodes = client.list_node()
 
     for node in nodes:
+        if os_map.get(node.id) == "windows":
+            continue
         core_api.patch_node(node.id, {
             "spec": {"taints": []}
         })
@@ -2182,13 +2185,18 @@ def wait_for_volume_faulted(client, name):
 def wait_for_volume_status(client, name, key, value,
                            retry_count=RETRY_COUNTS_LONG):
     wait_for_volume_creation(client, name)
+    volume = None
     for i in range(retry_count):
-        volume = client.by_id_volume(name)
-        if volume[key] == value:
+        try:
+            volume = client.by_id_volume(name)
+        except Exception:
+            volume = None
+        if volume is not None and volume[key] == value:
             break
         time.sleep(RETRY_INTERVAL)
-    assert volume[key] == value, f" value={value}\n. \
-            volume[key]={volume[key]}\n. volume={volume}"
+    got = volume[key] if volume is not None else None
+    assert volume is not None and got == value, f" value={value}\n. \
+            volume[key]={got}\n. volume={volume}"
     return volume
 
 
@@ -6789,19 +6797,27 @@ def generate_support_bundle(case_name):  # NOQA
     except Exception as e:
         warnings.warn(f"Error while generating support bundle: {e}")
         return
-    id = res['id']
-    name = res['name']
+    id = res.get('id')
+    name = res.get('name')
+    if not id or not name:
+        warnings.warn(f"Support bundle response missing id/name: {res}")
+        return
 
     support_bundle_url = '{}/{}/{}'.format(url, id, name)
     for i in range(RETRY_EXEC_COUNTS):
-        res = requests.get(support_bundle_url).json()
+        try:
+            res = requests.get(support_bundle_url).json()
+        except Exception as e:
+            warnings.warn(f"Error polling support bundle: {e}")
+            time.sleep(RETRY_INTERVAL_LONG)
+            continue
 
-        if res['progressPercentage'] == 100:
+        if res.get('progressPercentage') == 100:
             break
         else:
             time.sleep(RETRY_INTERVAL_LONG)
 
-    if res['progressPercentage'] != 100:
+    if res.get('progressPercentage') != 100:
         warnings.warn("Timeout to wait support bundle ready, skip download")
         return
 

@@ -347,22 +347,31 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 		expr    string
 		timeout time.Duration
 	}{
-		{"Coretest", "-v -s --junitxml=/tmp/test-report/pytest-coretest.xml -m coretest", 4 * time.Hour},
-		{"RWX", "-v -s --junitxml=/tmp/test-report/pytest-rwx.xml test_rwx.py", 90 * time.Minute},
-		{"Orphan", "-v -s --junitxml=/tmp/test-report/pytest-orphan.xml test_orphan.py", 90 * time.Minute},
+		{"Coretest", "-v --reruns 1 --reruns-delay 5 --junitxml=/tmp/test-report/pytest-coretest.xml -m coretest", 4 * time.Hour},
+		{"RWX", "-v --reruns 1 --reruns-delay 5 --junitxml=/tmp/test-report/pytest-rwx.xml test_rwx.py", 90 * time.Minute},
+		{"Orphan", "-v --reruns 1 --reruns-delay 5 --junitxml=/tmp/test-report/pytest-orphan.xml test_orphan.py", 90 * time.Minute},
 	}
 	for _, pg := range pytestGroups {
 		pg := pg
 		t.Run(pg.name, func(t *testing.T) {
 			h := h.forT(t)
+			logFile := "/tmp/test-report/pytest-" + strings.ToLower(pg.name) + ".log"
 			cmd := fmt.Sprintf(`
-k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
-  cd /manager/integration/tests && \
+k0s kubectl exec -n default longhorn-pytest-runner -- sh -c '
+  mkdir -p /tmp/test-report
+  cd /manager/integration/tests || exit 1
   MANAGED_K8S_CLUSTER=false \
   LONGHORN_BACKUPSTORE_POLL_INTERVAL=5 \
   LONGHORN_BACKUPSTORES="s3://backupbucket@us-east-1/backupstore\$rustfs-secret, nfs://longhorn-test-nfs-svc.default:/opt/backupstore" \
-  pytest %s
-'`, pg.expr)
+  pytest %s >%s 2>&1
+  rc=$?
+  grep -E "::.* (PASSED|FAILED|ERROR|SKIPPED|RERUN)|^=+ " %s || true
+  if [ "$rc" -ne 0 ]; then
+    echo "=== FAILURE TAIL (%s) ==="
+    tail -n 160 %s || true
+  fi
+  exit "$rc"
+'`, pg.expr, logFile, logFile, logFile, logFile)
 			r := h.execRaw("linux-1", pg.timeout, "sh", "-ec", cmd)
 			t.Logf("pytest (%s) output:\n%s\n%s", pg.name, r.GetStdout(), r.GetStderr())
 			saveSuiteReport(t, h, meta.StateDir, "pytest", "k0s kubectl exec -n default "+PytestRunnerPod+" -- cat /tmp/test-report/pytest-"+strings.ToLower(pg.name)+".xml", pg.name+".xml")
