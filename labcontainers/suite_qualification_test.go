@@ -341,7 +341,7 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 				errs <- err
 				return
 			}
-			_ = h.execRaw(vm, 30*time.Second, h.psArgs(`$svc = Get-Service k0sworker -ErrorAction SilentlyContinue; if ($svc -and $svc.Status -ne 'Running') { Start-Service k0sworker }`)...)
+			_ = h.execRaw(vm, 30*time.Second, h.psArgs(`$svc = Get-Service k0sworker -ErrorAction SilentlyContinue; if ($svc -and $svc.Status -ne 'Running') { Remove-Item -Force C:\var\lib\k0s\run\*.pid -ErrorAction SilentlyContinue; Start-Service k0sworker }`)...)
 		}()
 	}
 	wg.Wait()
