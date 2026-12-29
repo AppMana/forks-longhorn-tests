@@ -339,7 +339,9 @@ func (h *labExecHelper) startAllVMs(vms []string, when string) {
 			defer wg.Done()
 			if err := h.waitWindowsAgentReady(vm, when); err != nil {
 				errs <- err
+				return
 			}
+			_ = h.execRaw(vm, 30*time.Second, h.psArgs(`$svc = Get-Service k0sworker -ErrorAction SilentlyContinue; if ($svc -and $svc.Status -ne 'Running') { Start-Service k0sworker }`)...)
 		}()
 	}
 	wg.Wait()
