@@ -1847,6 +1847,8 @@ def cleanup_client():
     # cleanup test disks
     cleanup_test_disks(client)
 
+    cleanup_all_orphans(client)
+
     if recurring_job_feature_supported(client):
         cleanup_all_recurring_jobs(client)
 
@@ -3146,7 +3148,7 @@ def get_nvmf_ip(nvmf):
 
     # Port is always after the last colon for both IPv4 and IPv6
     last_colon_idx = host_port.rfind(':')
-    ip = host_port[:last_colon_idx]
+    ip = host_port[:last_colon_idx].strip('[]')
 
     # Validate it's a valid IP address
     ipaddress.ip_address(ip)
@@ -3164,7 +3166,7 @@ def get_nvmf_nqn(nvmf):
     return nvmf_endpoint[1]
 
 
-def nvmf_login(nvmf):
+def nvmf_login(nvmf, im_name):
     # Related commands are documented at:
     # https://github.com/longhorn/longhorn-tests/wiki/Connect-to-the-NVMf-frontend-volume # NOQA
     ip = get_nvmf_ip(nvmf)
@@ -3172,8 +3174,15 @@ def nvmf_login(nvmf):
     # NVMe Qualified Name
     nqn = get_nvmf_nqn(nvmf)
 
+    # Connect from the engine instance manager pod to reach the storage
+    # network IP. The NVMe device is shared through the host kernel.
     cmd_connect = f"nvme connect -t tcp -a {ip} -s {port} -n {nqn}"
-    subprocess.check_output(cmd_connect.split())
+    output = exec_instance_manager(
+        get_core_api_client(), im_name,
+        f"{cmd_connect} 2>&1 && echo NVME_CONNECTED"
+    )
+    assert "NVME_CONNECTED" in output, \
+        f"Failed to connect NVMf target {nqn}: {output}"
     return wait_for_nvme_device()
 
 
@@ -6660,21 +6669,31 @@ def restore_backup_and_get_data_checksum(client, core_api, backup, pod,
 
 
 def cleanup_all_orphans(client):
+    """
+    Clean up all orphans so the test cases that assert the orphan count are
+    not affected by the orphans left by the previous test cases.
+    :param client: The Longhorn client to use in the request.
+    """
+    if not hasattr(client, "list_orphan"):
+        return
+
     try:
         orphans = client.list_orphan()
     except Exception:
         return
+
     for orphan in orphans:
         try:
             client.delete(orphan)
         except Exception as e:
-            print("\nException when cleanup orphan ", orphan, e)
+            print(f"Failed to delete orphan {orphan.name}: {e}")
+
     for _ in range(RETRY_COUNTS):
         try:
             if len(client.list_orphan()) == 0:
-                break
+                return
         except Exception:
-            break
+            return
         time.sleep(RETRY_INTERVAL)
 
 

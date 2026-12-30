@@ -8,6 +8,14 @@ Library             ../libs/keywords/node_keywords.py
 Library             ../libs/keywords/workload_keywords.py
 
 *** Keywords ***
+Mark replica ${replica_name} failed
+    mark_replica_failed    ${replica_name}
+
+Volume ${volume_id} should have exactly RW replicas
+    [Arguments]    @{replica_names}
+    ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
+    Wait Until Keyword Succeeds    120s    1s    check_volume_rw_replicas    ${volume_name}    @{replica_names}
+
 Volume ${volume_id} replica ${setting_name} should be ${setting_value}
     ${volume_name} =    generate_name_with_suffix    volume    ${volume_id}
     validate_replica_setting    ${volume_name}    ${setting_name}    ${setting_value}
@@ -50,6 +58,25 @@ Wait for ${engine_type} replica ${replica_name} deleted from instance manager on
 Wait for ${engine_type} replica ${replica_name} present in instance manager on node ${node_id}
     ${node_name} =    get_node_by_index    ${node_id}
     wait_for_replica_present    ${node_name}    ${replica_name}    ${engine_type}
+
+Get ${engine_type} replica ${replica_name} data name
+    # The orphan of v1 replica data has the replica directory name, and the
+    # orphan of v2 replica data has the replica name.
+    IF    '${engine_type}' == 'v1'
+        ${data_name} =    get_replica_directory_name    ${replica_name}
+    ELSE
+        ${data_name} =    Set Variable    ${replica_name}
+    END
+    RETURN    ${data_name}
+
+Assert ${engine_type} replica ${replica_name} remains in instance manager on node ${node_id} for at least ${period} seconds
+    ${node_name} =    get_node_by_index    ${node_id}
+    # Sample after each sleep, so that the last sample is at the end of the period.
+    wait_for_replica_present    ${node_name}    ${replica_name}    ${engine_type}
+    FOR    ${i}    IN RANGE    ${period}
+        Sleep    1
+        wait_for_replica_present    ${node_name}    ${replica_name}    ${engine_type}
+    END
 
 Assert replica file size of ${resource_kind} ${resource_id} is ${expected_size}
     ${expected_bytes} =    convert_size_to_bytes    ${expected_size}    to_str=True

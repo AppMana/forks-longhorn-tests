@@ -53,13 +53,8 @@ export LONGHORN_CLIENT_URL=http://localhost:8080
 1. To run backup related test cases, export `LONGHORN_BACKUPSTORE` and `LONGHORN_BACKUPSTORE_POLL_INTERVAL` environment variables:
 
 ```
-<<<<<<< HEAD
-export LONGHORN_BACKUPSTORE='s3://backupbucket@us-east-1/backupstore$minio-secret'
-export LONGHORN_BACKUPSTORE_POLL_INTERVAL=30
-=======
 export LONGHORN_BACKUPSTORE='s3://backupbucket@us-east-1/backupstore$rustfs-secret'
 export LONGHORN_BACKUPSTORE_POLL_INTERVAL=30s
->>>>>>> 6aff8e3 (feat: replace minio with rustfs)
 ```
 
 1. To run node shutdown/reboot related test cases, export `HOST_PROVIDER` environment variable and generate :
@@ -128,6 +123,14 @@ pip install -r requirements.txt
 
 # to run all the test cases in test_basic.robot for v2 data engine, simply execute:
 ./run.sh -s test_basic -v DATA_ENGINE:v2
+
+# to run v2 data engine tests with custom settings, specify only the v2 values.
+# These settings are optional and can be adjusted based on the test environment.
+# If omitted, no custom overrides are applied.
+./run.sh -s test_v2 -v DATA_ENGINE:v2 \
+    -v V2_NVME_TCP_NR_IO_QUEUES:4 \
+    -v V2_DATA_ENGINE_CPU_MASK:0x1 \
+    -v V2_GUARANTEED_INSTANCE_MANAGER_CPU:25
 
 # to run all regression test cases for v2 data engine, simply execute:
 ./run.sh -i "regression" -v DATA_ENGINE:v2

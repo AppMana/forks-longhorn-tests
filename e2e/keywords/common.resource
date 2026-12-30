@@ -59,7 +59,8 @@ Run command and expect output
 
 Run command and wait for output
     [Arguments]    ${command}    ${expected_output}
-    execute_command_and_wait_for_output    ${command}    ${expected_output}
+    ${output} =    execute_command_and_wait_for_output    ${command}    ${expected_output}
+    RETURN    ${output}
 
 Run command and not expect output
     [Arguments]    ${command}    ${unexpected_output}
@@ -156,6 +157,7 @@ Set up test environment
     start_node_monitoring
     IF     "${DATA_ENGINE}" == "v2"
         Enable v2 data engine and add block disks
+        reset_settings    data_engine=v2
     END
 
 Cleanup test resources

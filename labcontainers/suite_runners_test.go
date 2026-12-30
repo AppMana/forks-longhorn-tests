@@ -252,7 +252,32 @@ func shellQuote(s string) string {
 
 func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession, name, topology string, duration time.Duration, robotArgs ...string) {
 	t.Helper()
-	_ = h.execRaw("linux-1", 30*time.Second, "sh", "-ec", "k0s kubectl -n longhorn-system delete orphans.longhorn.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true")
+	// Ensure no VM was left powered off by an earlier timed-out suite before starting the next suite.
+	var stoppedVMs []string
+	for _, vm := range MultiNodeLinuxNames {
+		if r := h.execRaw(vm, 10*time.Second, "true"); r.GetExitCode() != 0 {
+			stoppedVMs = append(stoppedVMs, vm)
+		}
+	}
+	for _, vm := range MultiNodeWindowsNames {
+		if r := h.execRaw(vm, 15*time.Second, "cmd.exe", "/c", "ver"); r.GetExitCode() != 0 {
+			stoppedVMs = append(stoppedVMs, vm)
+		}
+	}
+	if len(stoppedVMs) > 0 {
+		t.Logf("restarting powered-off VMs %v before robot suite %s", stoppedVMs, name)
+		h.startAllVMs(stoppedVMs, "before robot suite "+name)
+		for _, vm := range stoppedVMs {
+			if slices.Contains(MultiNodeLinuxNames, vm) {
+				_ = h.execRaw(vm, 30*time.Second, "sh", "-ec", "/usr/local/sbin/lab-net-up.sh || true")
+			}
+		}
+		h.waitAllK8sNodesReady(5 * time.Minute)
+	}
+	_ = h.execRaw("linux-1", 45*time.Second, "sh", "-ec", `
+k0s kubectl -n longhorn-system delete orphans.longhorn.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true
+k0s kubectl -n default delete volumesnapshots.snapshot.storage.k8s.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true
+`)
 	start := time.Now()
 	r := h.execRaw("linux-1", duration+robotExecMargin, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
 	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())
@@ -294,18 +319,37 @@ func TestMixedClusterLonghornRobotSuites(t *testing.T) {
 		return
 	}
 
-	t.Run("WindowsV1FullTopology", func(t *testing.T) {
-		h := h.forT(t)
-		runRobotCommand(t, h, meta, "WindowsV1FullTopology", "full", 90*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
-	})
+	suiteFilter := map[string]bool{}
+	if rawFilter := strings.TrimSpace(os.Getenv("LABCONTAINERS_ROBOT_SUITES")); rawFilter != "" {
+		for _, part := range strings.Split(rawFilter, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				suiteFilter[trimmed] = true
+			}
+		}
+	}
+	shouldRunSuite := func(name string) bool {
+		return len(suiteFilter) == 0 || suiteFilter[name]
+	}
 
-	t.Run("WindowsV1LinuxMixedReplicaTopology", func(t *testing.T) {
-		h := h.forT(t)
-		runRobotCommand(t, h, meta, "WindowsV1LinuxMixedReplicaTopology", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
-	})
+	if shouldRunSuite("WindowsV1FullTopology") {
+		t.Run("WindowsV1FullTopology", func(t *testing.T) {
+			h := h.forT(t)
+			runRobotCommand(t, h, meta, "WindowsV1FullTopology", "full", 90*time.Minute, "-s", "test_windows_v1", "-i", "coretest")
+		})
+	}
+
+	if shouldRunSuite("WindowsV1LinuxMixedReplicaTopology") {
+		t.Run("WindowsV1LinuxMixedReplicaTopology", func(t *testing.T) {
+			h := h.forT(t)
+			runRobotCommand(t, h, meta, "WindowsV1LinuxMixedReplicaTopology", "linux-mixed-replicas", 30*time.Minute, "-s", "test_windows_v1", "-t", "Test Linux Engine With Linux And Windows Replicas")
+		})
+	}
 
 	for _, sc := range coreRobotSuites {
 		sc := sc
+		if !shouldRunSuite(sc.name) {
+			continue
+		}
 		t.Run(sc.name, func(t *testing.T) {
 			h := h.forT(t)
 			runRobotCommand(t, h, meta, sc.name, "linux", sc.deadline, sc.robotArgs()...)
