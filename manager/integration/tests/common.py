@@ -1859,6 +1859,7 @@ def cleanup_client():
         system_restores_cleanup(client)
 
     cleanup_all_support_bundles(client)
+    cleanup_all_orphans(client)
 
     # enable nodes scheduling
     reset_node(client, core_api)
@@ -6658,6 +6659,25 @@ def restore_backup_and_get_data_checksum(client, core_api, backup, pod,
     return data_checksum, output, restore_pod_name
 
 
+def cleanup_all_orphans(client):
+    try:
+        orphans = client.list_orphan()
+    except Exception:
+        return
+    for orphan in orphans:
+        try:
+            client.delete(orphan)
+        except Exception as e:
+            print("\nException when cleanup orphan ", orphan, e)
+    for _ in range(RETRY_COUNTS):
+        try:
+            if len(client.list_orphan()) == 0:
+                break
+        except Exception:
+            break
+        time.sleep(RETRY_INTERVAL)
+
+
 def cleanup_all_support_bundles(client):
     """
     Clean up all support bundles
@@ -6787,6 +6807,7 @@ def generate_support_bundle(case_name):  # NOQA
     # Use API gen support bundle
     client = get_longhorn_api_client()
     cleanup_all_support_bundles(client)
+    cleanup_all_orphans(client)
 
     url = client._url.replace('schemas', 'supportbundles')
     data = {'description': case_name, 'issueURL': case_name}

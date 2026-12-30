@@ -252,6 +252,7 @@ func shellQuote(s string) string {
 
 func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession, name, topology string, duration time.Duration, robotArgs ...string) {
 	t.Helper()
+	_ = h.execRaw("linux-1", 30*time.Second, "sh", "-ec", "k0s kubectl -n longhorn-system delete orphans.longhorn.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true")
 	start := time.Now()
 	r := h.execRaw("linux-1", duration+robotExecMargin, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
 	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())
@@ -351,10 +352,15 @@ k0s kubectl exec -n default longhorn-pytest-runner -- sh -ec '
 		{"RWX", "-v --reruns 1 --reruns-delay 5 --junitxml=/tmp/test-report/pytest-rwx.xml test_rwx.py", 90 * time.Minute},
 		{"Orphan", "-v --reruns 1 --reruns-delay 5 --junitxml=/tmp/test-report/pytest-orphan.xml test_orphan.py", 90 * time.Minute},
 	}
+	groupFilter := strings.TrimSpace(os.Getenv("LABCONTAINERS_PYTEST_GROUP"))
 	for _, pg := range pytestGroups {
 		pg := pg
+		if groupFilter != "" && !strings.EqualFold(pg.name, groupFilter) {
+			continue
+		}
 		t.Run(pg.name, func(t *testing.T) {
 			h := h.forT(t)
+			_ = h.execRaw("linux-1", 30*time.Second, "sh", "-ec", "k0s kubectl -n longhorn-system delete orphans.longhorn.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true")
 			logFile := "/tmp/test-report/pytest-" + strings.ToLower(pg.name) + ".log"
 			cmd := fmt.Sprintf(`
 k0s kubectl exec -n default longhorn-pytest-runner -- sh -c '
