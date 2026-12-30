@@ -906,6 +906,10 @@ class Node:
             logging(f"Using cached block disk path {cached_path} for node {node_name}")
             return cached_path
 
+        if disk_path and str(disk_path).startswith("/dev/disk/by-id/"):
+            Node.block_disk_paths[node_name] = disk_path
+            return disk_path
+
         disk_path = self.get_unused_disk_path(node_name) or disk_path
 
         cmd = (f'[ -d /dev/disk/by-id ] && for f in /dev/disk/by-id/*; do '
@@ -932,7 +936,7 @@ class Node:
         hardcoded name, so the root disk is never used as a block disk.
         """
         cmd = (
-            'for d in $(lsblk -dnpr -o NAME,TYPE | awk \'$2=="disk"{print $1}\'); do '
+            'for d in $(lsblk -dnpr -e 2,7,11 -b -o NAME,TYPE,SIZE | awk \'$2=="disk" && $3+0 >= 1073741824 {print $1}\'); do '
             '[ "$(lsblk -nr -o NAME "$d" | wc -l)" -eq 1 ] || continue; '
             '[ "$(lsblk -nr -o FSTYPE,MOUNTPOINT "$d" | tr -d "[:space:]")" = "" ] || continue; '
             'echo "$d"; break; done; true'
