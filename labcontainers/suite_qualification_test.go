@@ -1410,7 +1410,47 @@ EOF
 }
 
 func ensureLinuxWorkerDefaultDiskHeadroom(h *labExecHelper) {
-	_ = h.execRaw("linux-1", 45*time.Second, "sh", "-ec", `
+	_ = h.execRaw("linux-1", 90*time.Second, "sh", "-ec", `
+v2=$(k0s kubectl -n longhorn-system get settings.longhorn.io v2-data-engine -o jsonpath='{.value}' 2>/dev/null || echo "false")
+if [ "$v2" != "true" ]; then
+  has_block=$(k0s kubectl -n longhorn-system get nodes.longhorn.io -o json 2>/dev/null | python3 -c '
+import json, sys
+for item in json.load(sys.stdin).get("items", []):
+    for d in ((item.get("spec") or {}).get("disks") or {}).values():
+        if d.get("diskType") == "block":
+            print("yes")
+            sys.exit(0)
+')
+  if [ "$has_block" = "yes" ]; then
+    k0s kubectl -n longhorn-system patch settings.longhorn.io v2-data-engine --type=merge -p '{"value":"true"}' >/dev/null 2>&1 || true
+    for n in linux-2 linux-3 linux-4; do
+      disable_patch=$(k0s kubectl -n longhorn-system get nodes.longhorn.io "$n" -o json 2>/dev/null | python3 -c '
+import json, sys
+disks = ((json.load(sys.stdin).get("spec") or {}).get("disks") or {})
+upd = {k: {"allowScheduling": False} for k, d in disks.items() if d.get("diskType") == "block" and d.get("allowScheduling")}
+if upd:
+    print(json.dumps({"spec": {"disks": upd}}))
+')
+      if [ -n "$disable_patch" ]; then
+        k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p "$disable_patch" >/dev/null 2>&1 || true
+      fi
+    done
+    sleep 2
+    for n in linux-2 linux-3 linux-4; do
+      del_patch=$(k0s kubectl -n longhorn-system get nodes.longhorn.io "$n" -o json 2>/dev/null | python3 -c '
+import json, sys
+disks = ((json.load(sys.stdin).get("spec") or {}).get("disks") or {})
+upd = {k: None for k, d in disks.items() if d.get("diskType") == "block"}
+if upd:
+    print(json.dumps({"spec": {"disks": upd}}))
+')
+      if [ -n "$del_patch" ]; then
+        k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p "$del_patch" >/dev/null 2>&1 || true
+      fi
+    done
+    k0s kubectl -n longhorn-system patch settings.longhorn.io v2-data-engine --type=merge -p '{"value":"false"}' >/dev/null 2>&1 || true
+  fi
+fi
 k0s kubectl -n longhorn-system patch settings.longhorn.io storage-reserved-percentage-for-default-disk --type=merge -p '{"value":"15"}' >/dev/null 2>&1 || true
 for n in linux-2 linux-3 linux-4; do
   patch=$(k0s kubectl -n longhorn-system get nodes.longhorn.io "$n" -o json 2>/dev/null | python3 -c '
@@ -1420,14 +1460,20 @@ disks = (doc.get("spec") or {}).get("disks") or {}
 cap = 10 * 1024 * 1024 * 1024
 updates = {}
 for name, d in disks.items():
+    entry = {}
     if (d.get("path") or "").rstrip("/") == "/var/lib/longhorn" and int(d.get("storageReserved") or 0) > cap:
-        updates[name] = {"storageReserved": cap}
+        entry["storageReserved"] = cap
+    if d.get("tags"):
+        entry["tags"] = []
+    if entry:
+        updates[name] = entry
 if updates:
     print(json.dumps({"spec": {"disks": updates}}))
 ')
   if [ -n "$patch" ]; then
     k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p "$patch" >/dev/null 2>&1 || true
   fi
+  k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p '{"spec":{"tags":[]}}' >/dev/null 2>&1 || true
 done
 `)
 }

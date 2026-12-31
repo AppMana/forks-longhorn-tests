@@ -107,10 +107,11 @@ class Node:
                             break
                         continue
 
-                    if disks[d]["diskUUID"] == "" or \
-                        (disks[d]["allowScheduling"] and
-                        (not disks[d]["conditions"] or
-                        disks[d]["conditions"]["Ready"]["status"] != "True")):
+                    if disks[d]["allowScheduling"] and (
+                        disks[d]["diskUUID"] == "" or
+                        not disks[d]["conditions"] or
+                        disks[d]["conditions"]["Ready"]["status"] != "True"
+                    ):
                         logging(f"Waiting for node {node_name} disk {d} updated ... ({i})")
                         all_updated = False
                         break
@@ -147,8 +148,10 @@ class Node:
         has_block = False
         for disk_name, disk in node.disks.items():
             is_default_fs = self._is_default_disk_path(disk.path)
-            is_default_block = disk_name == DEFAULT_BLOCK_DISK_NAME and (
-                data_engine != "v2" or disk.path == default_block_disk_path
+            is_default_block = (
+                data_engine == "v2"
+                and disk_name == DEFAULT_BLOCK_DISK_NAME
+                and (not default_block_disk_path or disk.path == default_block_disk_path)
             )
             if not (is_default_fs or is_default_block):
                 return False
@@ -193,75 +196,92 @@ class Node:
             logging(f"Node {node_name} disks are already default, skip resetting")
             return
 
-        disks = {}
-        # copy Longhorn RestObject into a normal Python dict
-        # otherwise we got TypeError: 'RestObject' object does not support item assignment
-        for disk_name, disk in node.disks.items():
-            allow_sched = is_default_disk_path(disk.path) or disk_name == DEFAULT_BLOCK_DISK_NAME
-            disks[disk_name] = {
-                "path": disk.path,
-                "diskType": disk.diskType,
-                "allowScheduling": allow_sched,
-                "storageReserved": disk.storageReserved,
-            }
+        restore_v2_false = False
+        if data_engine != "v2" and any(disk.diskType == "block" for disk in node.disks.values()):
+            v2_setting = longhorn_client.by_id_setting("v2-data-engine")
+            if str(v2_setting.value).lower() != "true":
+                longhorn_client.update(v2_setting, value="true")
+                restore_v2_false = True
 
-        # add default back if not exist
-        if not any(is_default_disk_path(disk.get("path")) for disk in disks.values()):
-            logging(f"Default disk with path {default_disk_path} not found on node {node_name}, re-adding it")
+        try:
+            disks = {}
+            # copy Longhorn RestObject into a normal Python dict
+            # otherwise we got TypeError: 'RestObject' object does not support item assignment
+            for disk_name, disk in node.disks.items():
+                allow_sched = is_default_disk_path(disk.path) or (
+                    data_engine == "v2" and disk_name == DEFAULT_BLOCK_DISK_NAME
+                )
+                entry = {
+                    "path": disk.path,
+                    "diskType": disk.diskType,
+                    "allowScheduling": allow_sched,
+                    "storageReserved": disk.storageReserved,
+                }
+                if getattr(disk, "diskDriver", ""):
+                    entry["diskDriver"] = disk.diskDriver
+                disks[disk_name] = entry
 
-            disks["default-disk"] = {
-                "path": default_disk_path,
-                "diskType": "filesystem",
-                "allowScheduling": True
-            }
+            # add default back if not exist
+            if not any(is_default_disk_path(disk.get("path")) for disk in disks.values()):
+                logging(f"Default disk with path {default_disk_path} not found on node {node_name}, re-adding it")
 
-        # add block disk back if not exist
-        if data_engine == "v2" and not any(disk.get("path") == default_block_disk_path for disk in disks.values()):
-            setting = longhorn_client.by_id_setting("v2-data-engine")
-            longhorn_client.update(setting, value="true")
-            logging(f"Block disk {DEFAULT_BLOCK_DISK_NAME} not found on node {node_name}, re-adding it for v2")
+                disks["default-disk"] = {
+                    "path": default_disk_path,
+                    "diskType": "filesystem",
+                    "allowScheduling": True
+                }
 
-            disks[DEFAULT_BLOCK_DISK_NAME] = {
-                "diskType": "block",
-                "path": default_block_disk_path,
-                "allowScheduling": True,
-            }
+            # add block disk back if not exist
+            if data_engine == "v2" and not any(disk.get("path") == default_block_disk_path for disk in disks.values()):
+                setting = longhorn_client.by_id_setting("v2-data-engine")
+                longhorn_client.update(setting, value="true")
+                logging(f"Block disk {DEFAULT_BLOCK_DISK_NAME} not found on node {node_name}, re-adding it for v2")
 
-        if disks:
-            # update all disks at once
-            logging(f"Updating node {node_name} with disks: {disks}")
-            node = self.update_disks(node_name, disks)
+                disks[DEFAULT_BLOCK_DISK_NAME] = {
+                    "diskType": "block",
+                    "path": default_block_disk_path,
+                    "allowScheduling": True,
+                }
 
-        for disk_name, disk in iter(node.disks.items()):
-            # do not disable block-disk if v2 data engine enabled
-            if not is_default_disk_path(disk.path) and not (data_engine == "v2" and disk_name == DEFAULT_BLOCK_DISK_NAME):
-                disk.allowScheduling = False
-                logging(f"Disabling scheduling disk {disk_name} on node {node_name}")
-            else:
-                disk.allowScheduling = True
-                logging(f"Enabling scheduling disk {disk_name} on node {node_name}")
-        self.update_disks(node_name, node.disks)
+            if disks:
+                # update all disks at once
+                logging(f"Updating node {node_name} with disks: {disks}")
+                node = self.update_disks(node_name, disks)
 
-        block_disk_deleted = False
-        disks = {}
-        for disk_name, disk in iter(node.disks.items()):
-            # do not delete block-disk if v2 data engine enabled
-            if is_default_disk_path(disk.path) or (data_engine == "v2" and disk_name == DEFAULT_BLOCK_DISK_NAME):
-                disks[disk_name] = disk
-                disk.allowScheduling = True
-                logging(f"Keeping disk {disk_name} on node {node_name}")
-            else:
-                if disk.diskType == "block":
-                    block_disk_deleted = True
-                logging(f"Removing disk {disk_name} from node {node_name}")
-        self.update_disks(node_name, disks)
+            for disk_name, disk in iter(node.disks.items()):
+                # do not disable block-disk if v2 data engine enabled
+                if not is_default_disk_path(disk.path) and not (data_engine == "v2" and disk_name == DEFAULT_BLOCK_DISK_NAME):
+                    disk.allowScheduling = False
+                    logging(f"Disabling scheduling disk {disk_name} on node {node_name}")
+                else:
+                    disk.allowScheduling = True
+                    logging(f"Enabling scheduling disk {disk_name} on node {node_name}")
+            self.update_disks(node_name, node.disks)
 
-        # for block type disks added by bdf (nvme disk driver)
-        # disk deletion takes some time, wait the device show up on the host
-        # normally less than 30 seconds
-        # ref: https://github.com/longhorn/longhorn/issues/11860
-        if block_disk_deleted:
-            time.sleep(30)
+            block_disk_deleted = False
+            disks = {}
+            for disk_name, disk in iter(node.disks.items()):
+                # do not delete block-disk if v2 data engine enabled
+                if is_default_disk_path(disk.path) or (data_engine == "v2" and disk_name == DEFAULT_BLOCK_DISK_NAME):
+                    disks[disk_name] = disk
+                    disk.allowScheduling = True
+                    logging(f"Keeping disk {disk_name} on node {node_name}")
+                else:
+                    if disk.diskType == "block":
+                        block_disk_deleted = True
+                    logging(f"Removing disk {disk_name} from node {node_name}")
+            self.update_disks(node_name, disks)
+
+            # for block type disks added by bdf (nvme disk driver)
+            # disk deletion takes some time, wait the device show up on the host
+            # normally less than 30 seconds
+            # ref: https://github.com/longhorn/longhorn/issues/11860
+            if block_disk_deleted:
+                time.sleep(30)
+        finally:
+            if restore_v2_false:
+                v2_setting = longhorn_client.by_id_setting("v2-data-engine")
+                longhorn_client.update(v2_setting, value="false")
 
     def set_disk_tags(self, node_name, disk_name=None, tags=None):
         if tags is None:

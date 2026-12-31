@@ -81,6 +81,29 @@ class V2DataEngineNodesTest(unittest.TestCase):
         self.assertIn("get_v2_data_engine_worker_nodes", body)
         self.assertNotIn("get_worker_nodes", body)
 
+    def test_disks_already_default_rejects_leftover_block_disk_when_v1(self):
+        lh_node = SimpleNamespace(
+            disks={
+                "default-disk": SimpleNamespace(
+                    path="/var/lib/longhorn/",
+                    allowScheduling=True,
+                    evictionRequested=False,
+                ),
+                "block-disk": SimpleNamespace(
+                    path="/dev/disk/by-id/virtio-lc-lh-block",
+                    allowScheduling=True,
+                    evictionRequested=False,
+                ),
+            }
+        )
+        self.assertFalse(
+            self.node._disks_already_default(lh_node, "v1", None),
+            "v1 cleanup must remove leftover v2 block-disk before disabling v2-data-engine",
+        )
+        self.assertTrue(
+            self.node._disks_already_default(lh_node, "v2", "/dev/disk/by-id/virtio-lc-lh-block")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
