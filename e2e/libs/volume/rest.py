@@ -358,7 +358,15 @@ class Rest(Base):
 
     def wait_for_replica_rebuilding_complete(self, volume_name, node_name=None):
         completed = False
-        for i in range(self.retry_count):
+        max_retries = self.retry_count
+        try:
+            vol = self.get(volume_name)
+            size_bytes = convert_size_to_bytes(str(self._get_volume_size(vol) or 0))
+            size_gib = size_bytes / (1024 ** 3)
+            max_retries = max(self.retry_count, int(size_gib * 25))
+        except Exception as e:
+            logging(f"Using default rebuild retry count {max_retries} for {volume_name}: {e}")
+        for i in range(max_retries):
             logging(f"wait for {volume_name} replica rebuilding completed on {'all nodes' if not node_name else node_name} ... ({i})")
             try:
                 v = get_longhorn_client().by_id_volume(volume_name)
