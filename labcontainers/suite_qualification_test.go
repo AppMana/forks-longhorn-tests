@@ -1410,6 +1410,17 @@ EOF
 }
 
 func ensureLinuxWorkerDefaultDiskHeadroom(h *labExecHelper) {
+	for _, vm := range LinuxWorkerNames {
+		_ = h.execRaw(vm, 30*time.Second, "sh", "-ec", `
+mkdir -p /etc/nvme
+if [ ! -s /etc/nvme/hostid ]; then
+  cat /proc/sys/kernel/random/uuid >/etc/nvme/hostid
+fi
+if [ ! -s /etc/nvme/hostnqn ]; then
+  printf 'nqn.2014-08.org.nvmexpress:uuid:%s\n' "$(cat /etc/nvme/hostid)" >/etc/nvme/hostnqn
+fi
+`)
+	}
 	_ = h.execRaw("linux-1", 90*time.Second, "sh", "-ec", `
 v2=$(k0s kubectl -n longhorn-system get settings.longhorn.io v2-data-engine -o jsonpath='{.value}' 2>/dev/null || echo "false")
 if [ "$v2" != "true" ]; then
@@ -1698,6 +1709,9 @@ vm.nr_hugepages = 1024
 SYSCTL
 sysctl -w vm.nr_hugepages=1024
 grep -q '^HugePages_Total: *1024$' /proc/meminfo
+mkdir -p /etc/nvme
+cat /proc/sys/kernel/random/uuid >/etc/nvme/hostid
+printf 'nqn.2014-08.org.nvmexpress:uuid:%s\n' "$(cat /etc/nvme/hostid)" >/etc/nvme/hostnqn
 test -b /dev/disk/by-id/virtio-lc-` + LinuxBlockDiskName + `
 `
 

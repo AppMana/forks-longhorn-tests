@@ -803,6 +803,8 @@ func TestLinuxWorkersProvideV2DataEngine(t *testing.T) {
 		"modprobe uio_pci_generic",
 		"modprobe nvme_tcp",
 		"/etc/modules-load.d/longhorn-v2.conf",
+		"/etc/nvme/hostid",
+		"/etc/nvme/hostnqn",
 		`test "$(uname -r)" = "` + LinuxVMKernelRelease + `"`,
 	} {
 		if !strings.Contains(script, want) {
