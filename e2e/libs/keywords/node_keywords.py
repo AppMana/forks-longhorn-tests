@@ -9,6 +9,7 @@ from node import Node
 from utility.utility import logging
 from utility.utility import get_longhorn_namespace
 from utility.utility import get_retry_count_and_interval
+from utility.utility import pod_exec
 from utility.constant import DISK_UNSCHEDULABLE_KEEP_ROUNDS
 
 class node_keywords:
@@ -65,6 +66,19 @@ class node_keywords:
             }
         }
         self.node.add_disk(node_name, disk, wait)
+        if type == "block":
+            ns = get_longhorn_namespace()
+            for pod in client.CoreV1Api().list_namespaced_pod(
+                namespace=ns,
+                label_selector="longhorn.io/component=instance-manager",
+                field_selector=f"spec.nodeName={node_name}",
+            ).items:
+                if pod.status.phase == "Running":
+                    pod_exec(
+                        pod.metadata.name,
+                        ns,
+                        "if [ -d /host/etc/nvme ] && [ ! -e /etc/nvme/hostnqn ]; then rm -rf /etc/nvme && ln -s /host/etc/nvme /etc/nvme; fi",
+                    )
 
     def get_default_block_disk_path_on_node(self, node_name, disk_path):
         return self.node.get_default_block_disk_path(node_name, disk_path)
