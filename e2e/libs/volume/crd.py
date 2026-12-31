@@ -897,9 +897,11 @@ class CRD(Base):
             version="v1beta2",
             namespace=constant.LONGHORN_NAMESPACE,
             plural="replicas",
-            label_selector=f"longhornvolume={volume_name}\
-                             ,longhornnode={node_name}"
+            label_selector=f"longhornvolume={volume_name},longhornnode={node_name}"
         )
+        if not replica_list['items']:
+            logging(f"No replica found for volume {volume_name} on node {node_name}, skip deleting")
+            return
         logging(f"Deleting replica {replica_list['items'][0]['metadata']['name']}")
         self.obj_api.delete_namespaced_custom_object(
             group="longhorn.io",

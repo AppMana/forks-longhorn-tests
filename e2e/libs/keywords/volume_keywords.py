@@ -3,6 +3,7 @@ import time
 
 from engine import Engine
 from enginefrontend import EngineFrontend
+from keywords.topology_keywords import topology_keywords
 from node import Node
 from node.utility import check_replica_locality
 from node_exec import NodeExec
@@ -168,7 +169,9 @@ class volume_keywords:
             volume = self.volume.get(volume_name)
             return [volume['spec']['nodeID']]
 
-        worker_nodes = self.node.list_node_names_by_role("worker")
+        worker_nodes = topology_keywords().select_topology_nodes(
+            self.node.list_node_names_by_role("worker")
+        )
         volume_node = self.get_node_id_by_replica_locality(volume_name, "volume node")
         replica_nodes = [node for node in worker_nodes if node != volume_node]
 

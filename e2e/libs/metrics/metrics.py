@@ -153,15 +153,48 @@ def mem_to_mi(mem):
         return val * 1024
 
 
-def get_longhorn_components_memory_cpu_usage():
-    cmd = f"kubectl top pod -n {get_longhorn_namespace()} --no-headers"
-    output = subprocess_exec_cmd(cmd)
-    # skip empty lines
-    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
-    # split each line by whitespace
+def _collect_pod_usage_from_kubelet_summaries(namespace):
     rows = []
-    for ln in lines:
-        rows.append(ln.split())
+    for node in client.CoreV1Api().list_node().items:
+        node_name = node.metadata.name
+        ready = any(
+            c.type == "Ready" and c.status == "True"
+            for c in (node.status.conditions or [])
+        )
+        if not ready:
+            continue
+        try:
+            raw = subprocess_exec_cmd(
+                f"kubectl get --raw /api/v1/nodes/{node_name}/proxy/stats/summary --request-timeout=10s",
+                timeout=15,
+                verbose=False,
+            )
+            summary = json.loads(raw)
+        except Exception as e:
+            logging(f"Skipping kubelet stats summary on node {node_name}: {e}")
+            continue
+        for pod in summary.get("pods") or []:
+            ref = pod.get("podRef") or {}
+            if ref.get("namespace") != namespace or not ref.get("name"):
+                continue
+            cpu_nano = int((pod.get("cpu") or {}).get("usageNanoCores") or 0)
+            mem_bytes = int((pod.get("memory") or {}).get("workingSetBytes") or 0)
+            rows.append([ref["name"], f"{cpu_nano}n", f"{mem_bytes // 1024}Ki"])
+    return rows
+
+
+def get_longhorn_components_memory_cpu_usage():
+    ns = get_longhorn_namespace()
+    rows = []
+    try:
+        output = subprocess_exec_cmd(f"kubectl top pod -n {ns} --no-headers")
+        for ln in output.splitlines():
+            ln = ln.strip()
+            if ln:
+                rows.append(ln.split())
+    except Exception as e:
+        logging(f"kubectl top pod unavailable ({e}), falling back to kubelet /stats/summary")
+        rows = _collect_pod_usage_from_kubelet_summaries(ns)
     # parse each row to dict {"name": {"cpu": cpu_m, "memory": mem_mi}}
     dict = {}
     for cols in rows:
