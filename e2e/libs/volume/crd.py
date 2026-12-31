@@ -304,8 +304,9 @@ class CRD(Base):
         volume = self.get(volume_name)
         return volume['metadata']['annotations'].get(annotation_key)
 
-    def wait_for_volume_deleted(self, volume_name):
-        for i in range(self.retry_count):
+    def wait_for_volume_deleted(self, volume_name, retry_count=None):
+        attempts = self.retry_count if retry_count is None else max(1, int(retry_count))
+        for i in range(attempts):
             logging(f"Waiting for volume {volume_name} deleted ... ({i})")
             try:
                 self.obj_api.get_namespaced_custom_object(

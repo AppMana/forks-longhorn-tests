@@ -202,6 +202,7 @@ class Node:
                 "path": disk.path,
                 "diskType": disk.diskType,
                 "allowScheduling": allow_sched,
+                "storageReserved": disk.storageReserved,
             }
 
         # add default back if not exist

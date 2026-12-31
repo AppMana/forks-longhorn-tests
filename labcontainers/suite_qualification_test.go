@@ -1406,6 +1406,30 @@ EOF
 		testRunnerPodManifest(PytestRunnerPod, PytestRunnerNode, false, media.E2ERunnerImage, media.EngineImageB)))
 
 	waitLonghornAllNodesAndRunnerReady(t, h)
+	ensureLinuxWorkerDefaultDiskHeadroom(h)
+}
+
+func ensureLinuxWorkerDefaultDiskHeadroom(h *labExecHelper) {
+	_ = h.execRaw("linux-1", 45*time.Second, "sh", "-ec", `
+k0s kubectl -n longhorn-system patch settings.longhorn.io storage-reserved-percentage-for-default-disk --type=merge -p '{"value":"15"}' >/dev/null 2>&1 || true
+for n in linux-2 linux-3 linux-4; do
+  patch=$(k0s kubectl -n longhorn-system get nodes.longhorn.io "$n" -o json 2>/dev/null | python3 -c '
+import json, sys
+doc = json.load(sys.stdin)
+disks = (doc.get("spec") or {}).get("disks") or {}
+cap = 10 * 1024 * 1024 * 1024
+updates = {}
+for name, d in disks.items():
+    if (d.get("path") or "").rstrip("/") == "/var/lib/longhorn" and int(d.get("storageReserved") or 0) > cap:
+        updates[name] = {"storageReserved": cap}
+if updates:
+    print(json.dumps({"spec": {"disks": updates}}))
+')
+  if [ -n "$patch" ]; then
+    k0s kubectl -n longhorn-system patch nodes.longhorn.io "$n" --type=merge -p "$patch" >/dev/null 2>&1 || true
+  fi
+done
+`)
 }
 
 func waitLonghornAllNodesAndRunnerReady(t *testing.T, h *labExecHelper) {

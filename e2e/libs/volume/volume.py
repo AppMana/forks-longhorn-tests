@@ -97,8 +97,8 @@ class Volume(Base):
     def delete(self, volume_name, wait):
         return self.volume.delete(volume_name, wait)
 
-    def wait_for_volume_deleted(self, volume_name):
-        return self.volume.wait_for_volume_deleted(volume_name)
+    def wait_for_volume_deleted(self, volume_name, retry_count=None):
+        return self.volume.wait_for_volume_deleted(volume_name, retry_count=retry_count)
 
     def attach(self, volume_name, node_name, disable_frontend, wait, retry):
         return self.volume.attach(volume_name, node_name, disable_frontend, wait, retry)

@@ -202,7 +202,9 @@ def cleanup_pods():
 
     logging(f'Cleaning up {len(pods)} pods')
     for pod in pods:
-        delete_pod(pod.metadata.name)
+        delete_pod(pod.metadata.name, wait=False)
+    for pod in pods:
+        wait_delete_pod(pod.metadata.name)
 
 
 def get_pod(name, namespace='default'):

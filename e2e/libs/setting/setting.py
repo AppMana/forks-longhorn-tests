@@ -89,6 +89,8 @@ class Setting:
 
             if mixed_os and setting_name == "system-managed-components-node-selector":
                 setting_default_value = "kubernetes.io/os:linux"
+            if os.environ.get("LABCONTAINERS_NODE_NAMES") and setting_name == "storage-reserved-percentage-for-default-disk":
+                setting_default_value = "15"
 
             # We don't provide the setup for the storage network, hence there is no
             # default value. We need to skip here to avoid test failure when

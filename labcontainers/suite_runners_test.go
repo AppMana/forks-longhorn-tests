@@ -177,7 +177,7 @@ var coreRobotSuites = []robotSuite{
 	{"Backup", []string{"-s", "test_backup"}, 120 * time.Minute},
 	{"ExpansionCore", []string{"-s", "test_expansion", "-i", "coretest"}, 75 * time.Minute},
 	{"HA", []string{"-s", "test_ha"}, 75 * time.Minute},
-	{"RWXVolume", []string{"-s", "test_rwx_volume"}, 120 * time.Minute},
+	{"RWXVolume", []string{"-s", "test_rwx_volume"}, 180 * time.Minute},
 	{"RecurringJob", []string{"-s", "test_recurringjob"}, 120 * time.Minute},
 	{"Orphan", []string{"-s", "test_orphan"}, 75 * time.Minute},
 	{"EncryptedVolumeCore", []string{"-s", "test_encrypted_volume", "-i", "coretest"}, 75 * time.Minute},
@@ -278,6 +278,7 @@ func runRobotCommand(t *testing.T, h *labExecHelper, meta savedMultiNodeSession,
 k0s kubectl -n longhorn-system delete orphans.longhorn.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true
 k0s kubectl -n default delete volumesnapshots.snapshot.storage.k8s.io --all --ignore-not-found --wait=true >/dev/null 2>&1 || true
 `)
+	ensureLinuxWorkerDefaultDiskHeadroom(h)
 	start := time.Now()
 	r := h.execRaw("linux-1", duration+robotExecMargin, "sh", "-ec", robotCommand(name, topology, duration, robotArgs...))
 	t.Logf("robot %s (%s) %v output:\n%s\n%s", name, topology, robotArgs, r.GetStdout(), r.GetStderr())

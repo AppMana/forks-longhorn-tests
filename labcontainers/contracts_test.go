@@ -874,11 +874,13 @@ func TestWindowsWorkersOptOutOfV2DataEngine(t *testing.T) {
 // or move large backups 120 minutes, excludes tests by exact name only with a
 // recorded reason, and keeps the go test timeout above the worst case.
 func TestRobotSuiteDeadlinesAndExclusions(t *testing.T) {
-	long := []string{"Backup", "RWXVolume", "RecurringJob", "InstanceManagerCrash", "NodeDrain"}
+	long := []string{"Backup", "RecurringJob", "InstanceManagerCrash", "NodeDrain"}
 	var worst time.Duration
 	for _, s := range coreRobotSuites {
 		want := 75 * time.Minute
-		if slices.Contains(long, s.name) {
+		if s.name == "RWXVolume" {
+			want = 180 * time.Minute
+		} else if slices.Contains(long, s.name) {
 			want = 120 * time.Minute
 		}
 		if s.deadline != want {

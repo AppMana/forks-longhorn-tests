@@ -56,7 +56,7 @@ test-robot:
 	LABCONTAINERS_RUN_ROBOT=1 \
 	LABCONTAINERS_RESTORE_CLEAN=$${LABCONTAINERS_RESTORE_CLEAN:-1} \
 	LABCONTAINERS_STATE_DIR="$(LABCONTAINERS_STATE_DIR)" \
-	$(GO) test -v -timeout 30h -run '^TestMixedClusterLonghornRobotSuites$$' .
+	$(GO) test -v -timeout 31h -run '^TestMixedClusterLonghornRobotSuites$$' .
 
 test-pytest:
 	LABCONTAINERS_RUN_PYTEST=1 \

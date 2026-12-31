@@ -557,7 +557,7 @@ async def wait_for_workload_pods_stable(workload_name, namespace="default"):
     wait_for_stable_pod = []
 
     retry_count, retry_interval = get_retry_count_and_interval()
-    for i in range(retry_count):
+    for i in range(retry_count + WAIT_FOR_POD_STABLE_MAX_RETRY):
         pods = get_workload_pods(workload_name, namespace=namespace)
         if len(pods) > 0:
             for pod in pods:

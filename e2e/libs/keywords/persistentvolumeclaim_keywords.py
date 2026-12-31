@@ -1,3 +1,5 @@
+import time
+
 from persistentvolumeclaim import PersistentVolumeClaim
 from volume import Volume
 
@@ -27,10 +29,14 @@ class persistentvolumeclaim_keywords:
             self.claim.delete(claim.metadata.name, wait=False)
         for claim in claims:
             self.claim.wait_for_deleted(claim.metadata.name)
+        retry_interval = max(1, int(self.claim.retry_interval))
+        budget_seconds = max(self.claim.retry_count, len(claims) * 25) * retry_interval
+        deadline = time.monotonic() + budget_seconds
         for claim in claims:
             volume_name = claim.spec.volume_name
             if volume_name is not None:
-                self.volume.wait_for_volume_deleted(volume_name)
+                remaining = max(1, int((deadline - time.monotonic()) / retry_interval))
+                self.volume.wait_for_volume_deleted(volume_name, retry_count=remaining)
 
     def create_persistentvolumeclaim(self, name, volume_type="RWO", sc_name="longhorn", storage_size="3GiB", dataSourceName=None, dataSourceKind=None, volumeMode="Filesystem", wait_for_bound=True):
         logging(f'Creating {volume_type} persistentvolumeclaim {name} with {sc_name} storageclass')
