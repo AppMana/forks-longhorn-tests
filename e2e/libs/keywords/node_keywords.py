@@ -77,7 +77,7 @@ class node_keywords:
                     pod_exec(
                         pod.metadata.name,
                         ns,
-                        "if [ -d /host/etc/nvme ] && [ ! -e /etc/nvme/hostnqn ]; then rm -rf /etc/nvme && ln -s /host/etc/nvme /etc/nvme; fi",
+                        "if [ -d /host/etc/nvme ]; then mkdir -p /usr/local/etc && ln -sfn /host/etc/nvme /etc/nvme && ln -sfn /host/etc/nvme /usr/local/etc/nvme; fi",
                     )
 
     def get_default_block_disk_path_on_node(self, node_name, disk_path):
