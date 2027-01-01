@@ -450,21 +450,22 @@ func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
 	// 0. Windows LHSTOR Ring-0 StorPort DirectLease (1-Replica Local RW, 2-Replica HA, Concurrent Multi-Disk I/O & RO/WORM)
 	t.Run("WindowsLHSTORRing0DirectLeaseAndMultiVolumeConcurrency", func(t *testing.T) {
 		h := h.forT(t)
-		for _, wn := range []string{"windows-1", "windows-2"} {
-			h.run(wn, 2*time.Minute, h.psArgs(`
-$ErrorActionPreference = 'Stop'
-$dp = Get-ChildItem -Path C:\var\lib\k0s\kubelet\pods -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $dp) {
-  $dp = Get-ChildItem -Path C:\ -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-}
-if (-not $dp) { throw 'lh-dataplane-rs.exe not found on Windows node' }
-$ping = & $dp.FullName ping | ConvertFrom-Json
-if (-not $ping.ok -or -not $ping.kernel_driver_ready) {
-  throw "Expected lhstor.sys kernel_driver_ready=true on $env:COMPUTERNAME, got: $($ping | ConvertTo-Json -Compress)"
-}
-Write-Output "LHSTOR_PING_OK:$($env:COMPUTERNAME)"
-`)...)
-		}
+		h.run("linux-1", 2*time.Minute, "sh", "-ec", `
+for wn in windows-1 windows-2; do
+  im_pod=$(k0s kubectl -n longhorn-system get pods --field-selector "spec.nodeName=${wn}" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep '^instance-manager-' | head -n1)
+  [ -n "$im_pod" ] || { echo "missing Windows instance-manager pod on ${wn}" >&2; exit 1; }
+  k0s kubectl -n longhorn-system exec "$im_pod" -- powershell.exe -NoProfile -NonInteractive -Command '
+    $ErrorActionPreference = "Stop"
+    $dp = Join-Path $env:CONTAINER_SANDBOX_MOUNT_POINT "usr\local\bin\lh-dataplane-rs.exe"
+    if (-not (Test-Path $dp)) { $dp = "C:\var\lib\longhorn\lhstor-driver\lh-dataplane-rs.exe" }
+    $ping = & $dp ping | ConvertFrom-Json
+    if (-not $ping.ok -or -not $ping.kernel_driver_ready) {
+      throw "Expected lhstor.sys kernel_driver_ready=true on $env:COMPUTERNAME, got: $($ping | ConvertTo-Json -Compress)"
+    }
+    Write-Output "LHSTOR_PING_OK:$($env:COMPUTERNAME)"
+  '
+done
+`)
 
 		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
 cleanup_lhstor() {
@@ -568,36 +569,58 @@ k0s kubectl -n default exec pod-lhstor-multi -- powershell.exe -NoProfile -NonIn
 $ErrorActionPreference = "Stop"
 $buf = New-Object byte[] (4 * 1024 * 1024)
 (New-Object System.Random 7).NextBytes($buf)
-[IO.File]::WriteAllBytes("C:\mnt\v1\a.bin", $buf)
-[IO.File]::WriteAllBytes("C:\mnt\v2\b.bin", $buf)
-# Overwrite & unbuffered readback to exercise Ring-0 DirectWrite & DirectRead!
-[IO.File]::WriteAllBytes("C:\mnt\v1\a.bin", $buf)
+
+# First-touch write + disk flush (allocates clusters & sets LHAM 4 KiB bitmap),
+# followed by in-place overwrite + disk flush (hits Ring-0 LhStorDirectWorkerThread DirectWrite!),
+# followed by unbuffered FILE_FLAG_NO_BUFFERING readback (hits Ring-0 DirectRead!)
+$wt = [System.IO.FileOptions]::WriteThrough
+$fs1 = New-Object System.IO.FileStream("C:\mnt\v1\a.bin", [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite, 65536, $wt)
+$fs1.Write($buf, 0, $buf.Length)
+$fs1.Flush($true)
+$fs1.Position = 0
+$fs1.Write($buf, 0, $buf.Length)
+$fs1.Flush($true)
+$fs1.Close()
+
+$fs2 = New-Object System.IO.FileStream("C:\mnt\v2\b.bin", [System.IO.FileMode]::Create, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::ReadWrite, 65536, $wt)
+$fs2.Write($buf, 0, $buf.Length)
+$fs2.Flush($true)
+$fs2.Close()
+
+$noBuf = [System.IO.FileOptions]0x20000000
+foreach ($p in @("C:\mnt\v1\a.bin", "C:\mnt\v2\b.bin")) {
+  $fr = New-Object System.IO.FileStream($p, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite, 65536, $noBuf)
+  $rb = New-Object byte[] $buf.Length
+  $got = $fr.Read($rb, 0, $rb.Length)
+  $fr.Close()
+  if ($got -ne $buf.Length) { throw "Short unbuffered read on ${p}: $got" }
+}
 $h1 = (Get-FileHash -Path "C:\mnt\v1\a.bin" -Algorithm SHA256).Hash
 $h2 = (Get-FileHash -Path "C:\mnt\v2\b.bin" -Algorithm SHA256).Hash
 if ($h1 -ne $h2) { throw "SHA256 mismatch $h1 != $h2" }
 Write-Output "MULTI_IO_OK:$h1"
 '
-`)
 
-		pv1 := strings.TrimSpace(string(h.execRaw("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pvc", "pvc-lhstor-1rep", "-o", "jsonpath={.spec.volumeName}").GetStdout()))
-		pv2 := strings.TrimSpace(string(h.execRaw("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pvc", "pvc-lhstor-2rep", "-o", "jsonpath={.spec.volumeName}").GetStdout()))
-		h.run("windows-1", 2*time.Minute, h.psArgs(fmt.Sprintf(`
-$ErrorActionPreference = 'Stop'
-$dp = Get-ChildItem -Path C:\ -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-$st = (& $dp.FullName status | ConvertFrom-Json).stats
-$s1 = $st | Where-Object { $_.volume_name -eq '%s' } | Select-Object -First 1
-$s2 = $st | Where-Object { $_.volume_name -eq '%s' } | Select-Object -First 1
-if (-not $s1 -or $s1.mode -ne 'direct_lease_1rep' -or -not $s1.direct_read_enabled -or -not $s1.direct_write_enabled -or $s1.kernel_direct_writes -lt 1) {
-  throw "Expected 1rep direct_lease_1rep with kernel_direct_writes>=1, got: $($s1 | ConvertTo-Json -Compress)"
+pv1=$(k0s kubectl -n default get pvc pvc-lhstor-1rep -o jsonpath='{.spec.volumeName}')
+pv2=$(k0s kubectl -n default get pvc pvc-lhstor-2rep -o jsonpath='{.spec.volumeName}')
+im_pod=$(k0s kubectl -n longhorn-system get pods --field-selector "spec.nodeName=windows-1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep '^instance-manager-' | head -n1)
+k0s kubectl -n longhorn-system exec "$im_pod" -- powershell.exe -NoProfile -NonInteractive -Command "
+\$ErrorActionPreference = 'Stop'
+\$dp = Join-Path \$env:CONTAINER_SANDBOX_MOUNT_POINT 'usr\local\bin\lh-dataplane-rs.exe'
+if (-not (Test-Path \$dp)) { \$dp = 'C:\var\lib\longhorn\lhstor-driver\lh-dataplane-rs.exe' }
+\$st = (& \$dp status | ConvertFrom-Json).stats
+\$s1 = \$st | Where-Object { \$_.volume_name -eq '${pv1}' } | Select-Object -First 1
+\$s2 = \$st | Where-Object { \$_.volume_name -eq '${pv2}' } | Select-Object -First 1
+if (-not \$s1 -or \$s1.mode -ne 'direct_lease_1rep' -or -not \$s1.direct_read_enabled -or -not \$s1.direct_write_enabled -or \$s1.kernel_direct_writes -lt 1 -or \$s1.kernel_direct_reads -lt 1) {
+  throw \"Expected 1rep direct_lease_1rep with kernel_direct_writes>=1 & kernel_direct_reads>=1, got: \$(\$s1 | ConvertTo-Json -Compress)\"
 }
-if (-not $s2 -or ($s2.mode -ne 'direct_lease_ha' -and $s2.mode -ne 'direct_lease_1rep') -or -not $s2.direct_read_enabled) {
-  throw "Expected 2rep direct_lease_ha with direct_read_enabled=true, got: $($s2 | ConvertTo-Json -Compress)"
+if (-not \$s2 -or (\$s2.mode -notlike 'direct_lease_ha*' -and \$s2.mode -ne 'direct_lease_1rep') -or -not \$s2.direct_read_enabled -or \$s2.kernel_direct_reads -lt 1) {
+  throw \"Expected 2rep direct_lease_ha* with direct_read_enabled=true & kernel_direct_reads>=1, got: \$(\$s2 | ConvertTo-Json -Compress)\"
 }
-Write-Output "DIRECT_LEASE_VERIFIED:1rep_writes=$($s1.kernel_direct_writes),1rep_reads=$($s1.kernel_direct_reads),2rep_mode=$($s2.mode),2rep_reads=$($s2.kernel_direct_reads)"
-`, pv1, pv2))...)
+Write-Output \"DIRECT_LEASE_VERIFIED:1rep_writes=\$(\$s1.kernel_direct_writes),1rep_reads=\$(\$s1.kernel_direct_reads),2rep_mode=\$(\$s2.mode),2rep_reads=\$(\$s2.kernel_direct_reads)\"
+"
 
-		// Test RO / WORM volume mount enforcement on pvc-lhstor-1rep
-		h.run("linux-1", 5*time.Minute, "sh", "-ec", `
+# Test RO / WORM volume mount enforcement on pvc-lhstor-1rep
 k0s kubectl -n default delete pod/pod-lhstor-multi --wait=true
 cat <<'EOF' | k0s kubectl apply -f -
 apiVersion: v1
@@ -623,6 +646,7 @@ spec:
   - name: v1
     persistentVolumeClaim:
       claimName: pvc-lhstor-1rep
+      readOnly: true
 EOF
 k0s kubectl -n default wait --for=condition=Ready pod/pod-lhstor-ro --timeout=240s
 k0s kubectl -n default exec pod-lhstor-ro -- powershell.exe -NoProfile -NonInteractive -Command '
@@ -637,8 +661,8 @@ try {
 if (-not $blocked) { throw "Expected write to readOnly LHSTOR volume mount to be rejected!" }
 Write-Output "LHSTOR_RO_WORM_OK"
 '
-k0s kubectl -n default delete pod/pod-lhstor-ro pvc/pvc-lhstor-1rep pvc/pvc-lhstor-2rep --ignore-not-found --wait=true
-k0s kubectl delete sc sc-lhstor-1rep sc-lhstor-2rep --ignore-not-found
+cleanup_lhstor
+trap - EXIT
 `)
 	})
 
