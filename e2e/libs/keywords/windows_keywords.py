@@ -116,11 +116,13 @@ class windows_keywords:
         volume_name = get_workload_volume_name(workload_name)
         node_name = self.engine.get_node(volume_name)
         command = (
-            "$sessions=@(Get-IscsiSession | Sort-Object TargetNodeAddress | ForEach-Object {"
+            "$sessions=@(Get-IscsiSession -ErrorAction SilentlyContinue | Sort-Object TargetNodeAddress | ForEach-Object {"
             "[ordered]@{Target=$_.TargetNodeAddress;Session=$_.SessionIdentifier}});"
-            "$disks=@(Get-Disk | Where-Object BusType -eq 'iSCSI' | Sort-Object Number | ForEach-Object {"
+            "$iscsiDisks=@(Get-Disk | Where-Object BusType -eq 'iSCSI' | Sort-Object Number | ForEach-Object {"
             "[ordered]@{Number=$_.Number;UniqueId=$_.UniqueId;Size=$_.Size}});"
-            "[ordered]@{Sessions=$sessions;Disks=$disks} | ConvertTo-Json -Compress -Depth 5"
+            "$lhstorDisks=@(Get-Disk | Where-Object { $_.FriendlyName -match 'LHSTOR' -or $_.Model -match 'LHSTOR' } | Sort-Object Number | ForEach-Object {"
+            "[ordered]@{Number=$_.Number;UniqueId=$_.UniqueId;SerialNumber=$_.SerialNumber;Size=$_.Size}});"
+            "[ordered]@{Sessions=$sessions;Disks=$iscsiDisks;LhstorDisks=$lhstorDisks} | ConvertTo-Json -Compress -Depth 5"
         )
         output = NodeExec(node_name).issue_cmd(command).strip()
         try:
@@ -132,15 +134,18 @@ class windows_keywords:
             # still rejecting anything except a literal mapping.
             state = ast.literal_eval(output)
         assert isinstance(state, dict), (
-            f"Unexpected Windows iSCSI state from {node_name}: {state!r}"
+            f"Unexpected Windows block target state from {node_name}: {state!r}"
         )
-        assert state.get("Sessions"), f"No Windows iSCSI session was found on {node_name}: {state}"
-        assert state.get("Disks"), f"No Windows iSCSI disk was found on {node_name}: {state}"
+        has_lhstor = bool(state.get("LhstorDisks"))
+        has_iscsi = bool(state.get("Sessions")) and bool(state.get("Disks"))
+        assert has_lhstor or has_iscsi, (
+            f"No Windows LHSTOR StorPort disk or iSCSI session/disk was found on {node_name} for {volume_name}: {state}"
+        )
         return json.dumps(state, sort_keys=True, separators=(",", ":"))
 
     def assert_windows_iscsi_state_for_workload_is_unchanged(self, workload_name, expected):
         current = self.capture_windows_iscsi_state_for_workload(workload_name)
-        assert current == expected, f"Windows iSCSI session or LUN changed during engine replacement:\nexpected={expected}\ncurrent={current}"
+        assert current == expected, f"Windows block target disk or iSCSI session changed during engine replacement:\nexpected={expected}\ncurrent={current}"
 
     def start_windows_engine_overlap_probe_for_workload(self, workload_name):
         assert self._overlap_probe is None, "an engine overlap probe is already active"

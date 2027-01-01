@@ -1370,6 +1370,18 @@ trap - EXIT
 		h := h.forT(t)
 		h.run("linux-1", 5*time.Minute, "sh", "-ec", `
 cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: lh-win-ntfs-ha
+provisioner: driver.longhorn.io
+reclaimPolicy: Delete
+volumeBindingMode: Immediate
+parameters:
+  numberOfReplicas: "2"
+  dataEngine: "v1"
+  fsType: "ntfs"
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
