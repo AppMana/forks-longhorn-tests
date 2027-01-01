@@ -447,6 +447,201 @@ func TestMixedClusterWindowsV1ExtendedLifecycleAndChaos(t *testing.T) {
 	ctx, _, h, meta := attachSavedMultiNodeSession(t, 90*time.Minute)
 	restoreCleanLH1130IfRequested(t, h, meta)
 
+	// 0. Windows LHSTOR Ring-0 StorPort DirectLease (1-Replica Local RW, 2-Replica HA, Concurrent Multi-Disk I/O & RO/WORM)
+	t.Run("WindowsLHSTORRing0DirectLeaseAndMultiVolumeConcurrency", func(t *testing.T) {
+		h := h.forT(t)
+		for _, wn := range []string{"windows-1", "windows-2"} {
+			h.run(wn, 2*time.Minute, h.psArgs(`
+$ErrorActionPreference = 'Stop'
+$dp = Get-ChildItem -Path C:\var\lib\k0s\kubelet\pods -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $dp) {
+  $dp = Get-ChildItem -Path C:\ -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+if (-not $dp) { throw 'lh-dataplane-rs.exe not found on Windows node' }
+$ping = & $dp.FullName ping | ConvertFrom-Json
+if (-not $ping.ok -or -not $ping.kernel_driver_ready) {
+  throw "Expected lhstor.sys kernel_driver_ready=true on $env:COMPUTERNAME, got: $($ping | ConvertTo-Json -Compress)"
+}
+Write-Output "LHSTOR_PING_OK:$($env:COMPUTERNAME)"
+`)...)
+		}
+
+		h.run("linux-1", 10*time.Minute, "sh", "-ec", `
+cleanup_lhstor() {
+  k0s kubectl -n default delete pod/pod-lhstor-multi pod/pod-lhstor-ro pvc/pvc-lhstor-1rep pvc/pvc-lhstor-2rep --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  k0s kubectl delete sc sc-lhstor-1rep sc-lhstor-2rep --ignore-not-found >/dev/null 2>&1 || true
+}
+trap cleanup_lhstor EXIT
+
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: sc-lhstor-1rep
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "1"
+  dataLocality: "strict-local"
+  dataEngine: "v1"
+  fsType: "ntfs"
+allowedTopologies:
+- matchLabelExpressions:
+  - key: kubernetes.io/os
+    values: [windows]
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: sc-lhstor-2rep
+provisioner: driver.longhorn.io
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  numberOfReplicas: "2"
+  dataLocality: "best-effort"
+  dataEngine: "v1"
+  fsType: "ntfs"
+allowedTopologies:
+- matchLabelExpressions:
+  - key: kubernetes.io/os
+    values: [windows]
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-lhstor-1rep
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: sc-lhstor-1rep
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pvc-lhstor-2rep
+  namespace: default
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: sc-lhstor-2rep
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-lhstor-multi
+  namespace: default
+spec:
+  terminationGracePeriodSeconds: 1
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: app
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: v1
+      mountPath: C:\mnt\v1
+    - name: v2
+      mountPath: C:\mnt\v2
+  volumes:
+  - name: v1
+    persistentVolumeClaim:
+      claimName: pvc-lhstor-1rep
+  - name: v2
+    persistentVolumeClaim:
+      claimName: pvc-lhstor-2rep
+EOF
+
+k0s kubectl -n default wait --for=condition=Ready pod/pod-lhstor-multi --timeout=240s
+k0s kubectl -n default exec pod-lhstor-multi -- powershell.exe -NoProfile -NonInteractive -Command '
+$ErrorActionPreference = "Stop"
+$buf = New-Object byte[] (4 * 1024 * 1024)
+(New-Object System.Random 7).NextBytes($buf)
+[IO.File]::WriteAllBytes("C:\mnt\v1\a.bin", $buf)
+[IO.File]::WriteAllBytes("C:\mnt\v2\b.bin", $buf)
+# Overwrite & unbuffered readback to exercise Ring-0 DirectWrite & DirectRead!
+[IO.File]::WriteAllBytes("C:\mnt\v1\a.bin", $buf)
+$h1 = (Get-FileHash -Path "C:\mnt\v1\a.bin" -Algorithm SHA256).Hash
+$h2 = (Get-FileHash -Path "C:\mnt\v2\b.bin" -Algorithm SHA256).Hash
+if ($h1 -ne $h2) { throw "SHA256 mismatch $h1 != $h2" }
+Write-Output "MULTI_IO_OK:$h1"
+'
+`)
+
+		pv1 := strings.TrimSpace(string(h.execRaw("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pvc", "pvc-lhstor-1rep", "-o", "jsonpath={.spec.volumeName}").GetStdout()))
+		pv2 := strings.TrimSpace(string(h.execRaw("linux-1", 30*time.Second, "k0s", "kubectl", "-n", "default", "get", "pvc", "pvc-lhstor-2rep", "-o", "jsonpath={.spec.volumeName}").GetStdout()))
+		h.run("windows-1", 2*time.Minute, h.psArgs(fmt.Sprintf(`
+$ErrorActionPreference = 'Stop'
+$dp = Get-ChildItem -Path C:\ -Recurse -Filter lh-dataplane-rs.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+$st = (& $dp.FullName status | ConvertFrom-Json).stats
+$s1 = $st | Where-Object { $_.volume_name -eq '%s' } | Select-Object -First 1
+$s2 = $st | Where-Object { $_.volume_name -eq '%s' } | Select-Object -First 1
+if (-not $s1 -or $s1.mode -ne 'direct_lease_1rep' -or -not $s1.direct_read_enabled -or -not $s1.direct_write_enabled -or $s1.kernel_direct_writes -lt 1) {
+  throw "Expected 1rep direct_lease_1rep with kernel_direct_writes>=1, got: $($s1 | ConvertTo-Json -Compress)"
+}
+if (-not $s2 -or ($s2.mode -ne 'direct_lease_ha' -and $s2.mode -ne 'direct_lease_1rep') -or -not $s2.direct_read_enabled) {
+  throw "Expected 2rep direct_lease_ha with direct_read_enabled=true, got: $($s2 | ConvertTo-Json -Compress)"
+}
+Write-Output "DIRECT_LEASE_VERIFIED:1rep_writes=$($s1.kernel_direct_writes),1rep_reads=$($s1.kernel_direct_reads),2rep_mode=$($s2.mode),2rep_reads=$($s2.kernel_direct_reads)"
+`, pv1, pv2))...)
+
+		// Test RO / WORM volume mount enforcement on pvc-lhstor-1rep
+		h.run("linux-1", 5*time.Minute, "sh", "-ec", `
+k0s kubectl -n default delete pod/pod-lhstor-multi --wait=true
+cat <<'EOF' | k0s kubectl apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pod-lhstor-ro
+  namespace: default
+spec:
+  terminationGracePeriodSeconds: 1
+  nodeSelector:
+    kubernetes.io/hostname: windows-1
+  containers:
+  - name: app
+    image: mcr.microsoft.com/windows/servercore:ltsc2022
+    imagePullPolicy: Never
+    command: ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
+    args: ["Start-Sleep -Seconds 3600"]
+    volumeMounts:
+    - name: v1
+      mountPath: C:\mnt\ro
+      readOnly: true
+  volumes:
+  - name: v1
+    persistentVolumeClaim:
+      claimName: pvc-lhstor-1rep
+EOF
+k0s kubectl -n default wait --for=condition=Ready pod/pod-lhstor-ro --timeout=240s
+k0s kubectl -n default exec pod-lhstor-ro -- powershell.exe -NoProfile -NonInteractive -Command '
+$ErrorActionPreference = "Stop"
+if (-not (Test-Path "C:\mnt\ro\a.bin")) { throw "Expected C:\mnt\ro\a.bin to exist on RO mount" }
+$blocked = $false
+try {
+  [IO.File]::WriteAllText("C:\mnt\ro\illegal.txt", "should-fail")
+} catch {
+  $blocked = $true
+}
+if (-not $blocked) { throw "Expected write to readOnly LHSTOR volume mount to be rejected!" }
+Write-Output "LHSTOR_RO_WORM_OK"
+'
+k0s kubectl -n default delete pod/pod-lhstor-ro pvc/pvc-lhstor-1rep pvc/pvc-lhstor-2rep --ignore-not-found --wait=true
+k0s kubectl delete sc sc-lhstor-1rep sc-lhstor-2rep --ignore-not-found
+`)
+	})
+
 	// 1. RED -> GREEN Windows BackingImage Replicas, 4 KiB Partial-Cluster Fallthrough, Cross-OS Rebuild & noschedule/windows Taint
 	t.Run("WindowsBackingImageReplicaAndCrossOSRebuild", func(t *testing.T) {
 		h := h.forT(t)

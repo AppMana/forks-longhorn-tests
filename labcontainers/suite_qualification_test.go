@@ -909,6 +909,8 @@ if (!(Get-NetFirewallRule -Name LabQualificationKubelet -ErrorAction SilentlyCon
 }
 Set-Service -Name MSiSCSI -StartupType Automatic
 Start-Service -Name MSiSCSI
+bcdedit /set testsigning on | Out-Null
+bcdedit /set nointegritychecks on | Out-Null
 New-Item -ItemType Directory -Force C:\LabQualification | Out-Null
 `+windowsReplicaDataPathScript(), time.Now().UTC().Format(time.RFC3339), DataSubnet)
 			r := h.execRaw(wn, 3*time.Minute, h.psArgs(prepScript)...)

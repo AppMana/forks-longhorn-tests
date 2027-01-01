@@ -378,6 +378,18 @@ def main() -> None:
             cwd=im_repo,
             env={"CGO_ENABLED": "0", "GOOS": "windows", "GOARCH": "amd64", "GOTOOLCHAIN": engine_toolchain},
         )
+        run(
+            [str(im_repo / "lhstor-driver" / "build.sh"), str(bins / "lhstor-driver")],
+            cwd=im_repo,
+        )
+        run(
+            ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu", "--manifest-path", str(im_repo / "lh-dataplane-rs" / "Cargo.toml")],
+            cwd=im_repo,
+        )
+        shutil.copy2(
+            im_repo / "lh-dataplane-rs" / "target" / "x86_64-pc-windows-gnu" / "release" / "lh-dataplane-rs.exe",
+            bins / "lh-dataplane-rs.exe",
+        )
 
         bim_ldflags = f"-X main.Version={version} -X main.GitCommit={bim_sha}"
         run(
@@ -465,7 +477,9 @@ def main() -> None:
             wctx = work / f"wctx-{name}"
             (wctx / "bin").mkdir(parents=True, exist_ok=True)
             for rel_dst, src_file in bin_map.items():
-                shutil.copy2(src_file, wctx / rel_dst)
+                dst = wctx / rel_dst
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst)
             out_tar = oci_dir / f"{name}.tar"
             run(
                 [
@@ -494,7 +508,17 @@ def main() -> None:
         )
         build_win_oci("engine-a", ENGINE_IMAGE_A, eng_repo / "Dockerfile.windows", {"bin/longhorn.exe": bins / "longhorn-a.exe"})
         build_win_oci("engine-b", ENGINE_IMAGE_B, eng_repo / "Dockerfile.windows", {"bin/longhorn.exe": bins / "longhorn-b.exe"})
-        build_win_oci("im", IM_IMAGE, im_repo / "Dockerfile.windows", {"bin/longhorn-instance-manager.exe": bins / "longhorn-instance-manager.exe"})
+        build_win_oci(
+            "im",
+            IM_IMAGE,
+            im_repo / "Dockerfile.windows",
+            {
+                "bin/longhorn-instance-manager.exe": bins / "longhorn-instance-manager.exe",
+                "bin/lh-dataplane-rs.exe": bins / "lh-dataplane-rs.exe",
+                "bin/lhstor-driver/lhstor.sys": bins / "lhstor-driver" / "lhstor.sys",
+                "bin/lhstor-driver/lhstor.inf": bins / "lhstor-driver" / "lhstor.inf",
+            },
+        )
         build_win_oci("bim", BIM_IMAGE, bim_repo / "Dockerfile.windows", {"bin/backing-image-manager.exe": bins / "backing-image-manager.exe"})
         build_win_oci("csi-proxy-green", CSI_PROXY_GREEN, csip_repo / "Dockerfile.windows", {"bin/csi-proxy.exe": bins / "csi-proxy.exe"})
 
