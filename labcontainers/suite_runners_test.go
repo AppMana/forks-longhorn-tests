@@ -604,21 +604,24 @@ Write-Output "MULTI_IO_OK:$h1"
 pv1=$(k0s kubectl -n default get pvc pvc-lhstor-1rep -o jsonpath='{.spec.volumeName}')
 pv2=$(k0s kubectl -n default get pvc pvc-lhstor-2rep -o jsonpath='{.spec.volumeName}')
 im_pod=$(k0s kubectl -n longhorn-system get pods --field-selector "spec.nodeName=windows-1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | grep '^instance-manager-' | head -n1)
-k0s kubectl -n longhorn-system exec "$im_pod" -- powershell.exe -NoProfile -NonInteractive -Command "
+enc_ps=$(cat <<PS | iconv -f UTF-8 -t UTF-16LE | base64 -w0
 \$ErrorActionPreference = 'Stop'
 \$dp = Join-Path \$env:CONTAINER_SANDBOX_MOUNT_POINT 'usr\local\bin\lh-dataplane-rs.exe'
+if (-not (Test-Path \$dp)) { \$dp = Join-Path \$env:CONTAINER_SANDBOX_MOUNT_POINT 'bin\lh-dataplane-rs.exe' }
 if (-not (Test-Path \$dp)) { \$dp = 'C:\var\lib\longhorn\lhstor-driver\lh-dataplane-rs.exe' }
 \$st = (& \$dp status | ConvertFrom-Json).stats
 \$s1 = \$st | Where-Object { \$_.volume_name -eq '${pv1}' } | Select-Object -First 1
 \$s2 = \$st | Where-Object { \$_.volume_name -eq '${pv2}' } | Select-Object -First 1
 if (-not \$s1 -or \$s1.mode -ne 'direct_lease_1rep' -or -not \$s1.direct_read_enabled -or -not \$s1.direct_write_enabled -or \$s1.kernel_direct_writes -lt 1 -or \$s1.kernel_direct_reads -lt 1) {
-  throw \"Expected 1rep direct_lease_1rep with kernel_direct_writes>=1 & kernel_direct_reads>=1, got: \$(\$s1 | ConvertTo-Json -Compress)\"
+  throw "Expected 1rep direct_lease_1rep with kernel_direct_writes>=1 & kernel_direct_reads>=1, got: \$(\$s1 | ConvertTo-Json -Compress)"
 }
 if (-not \$s2 -or (\$s2.mode -notlike 'direct_lease_ha*' -and \$s2.mode -ne 'direct_lease_1rep') -or -not \$s2.direct_read_enabled -or \$s2.kernel_direct_reads -lt 1) {
-  throw \"Expected 2rep direct_lease_ha* with direct_read_enabled=true & kernel_direct_reads>=1, got: \$(\$s2 | ConvertTo-Json -Compress)\"
+  throw "Expected 2rep direct_lease_ha* with direct_read_enabled=true & kernel_direct_reads>=1, got: \$(\$s2 | ConvertTo-Json -Compress)"
 }
-Write-Output \"DIRECT_LEASE_VERIFIED:1rep_writes=\$(\$s1.kernel_direct_writes),1rep_reads=\$(\$s1.kernel_direct_reads),2rep_mode=\$(\$s2.mode),2rep_reads=\$(\$s2.kernel_direct_reads)\"
-"
+Write-Output "DIRECT_LEASE_VERIFIED:1rep_writes=\$(\$s1.kernel_direct_writes),1rep_reads=\$(\$s1.kernel_direct_reads),2rep_mode=\$(\$s2.mode),2rep_reads=\$(\$s2.kernel_direct_reads)"
+PS
+)
+k0s kubectl -n longhorn-system exec "$im_pod" -- powershell.exe -NoProfile -NonInteractive -EncodedCommand "$enc_ps"
 
 # Test RO / WORM volume mount enforcement on pvc-lhstor-1rep
 k0s kubectl -n default delete pod/pod-lhstor-multi --wait=true
